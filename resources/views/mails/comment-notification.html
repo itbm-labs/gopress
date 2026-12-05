@@ -1,0 +1,12 @@
+{{template "mail::layout" .}}
+
+{{define "content"}}
+<h1>New Comment on {{.PostTitle}}</h1>
+<p><strong>{{.AuthorName}}</strong> ({{.AuthorEmail}}) left a comment (status: <strong>{{.Status}}</strong>):</p>
+{{template "mail::panel" (render "excerpt" .)}}
+{{if .ModerateURL}}
+{{template "mail::button" (dict "Label" "Moderate Comments" "URL" .ModerateURL)}}
+{{end}}
+{{end}}
+
+{{define "excerpt"}}{{.Excerpt}}{{end}}

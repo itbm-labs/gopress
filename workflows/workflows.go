@@ -1,3 +1,7 @@
 package workflows
 
-var All = []any{}
+var All = []any{
+	PublishScheduledPost{},
+	EditorialApproval{},
+	GDPRPrivacyWorkflow{},
+}

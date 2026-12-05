@@ -1,3 +1,8 @@
 package jobs
 
-var All = []any{}
+var All = []any{
+	ProcessMediaAttachment{},
+	DispatchPluginEvent{},
+	ImportWXR{},
+	PurgeTrashedPosts{},
+}

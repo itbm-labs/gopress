@@ -1,0 +1,14 @@
+{{template "mail::layout" .}}
+
+{{define "content"}}
+{{if eq .RequestType "erase"}}
+<h1>Personal Data Erasure Complete</h1>
+<p>Your personal data erasure request for <strong>{{.SiteName}}</strong> has been completed. Associated personal identifiers have been anonymized across core records and active plugins.</p>
+{{else}}
+<h1>Your Personal Data Export is Ready</h1>
+<p>Your personal data archive for <strong>{{.SiteName}}</strong> has been compiled.</p>
+{{if .DownloadURL}}
+{{template "mail::button" (dict "Label" "Download Archive" "URL" .DownloadURL)}}
+{{end}}
+{{end}}
+{{end}}

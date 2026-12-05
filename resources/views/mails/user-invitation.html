@@ -1,0 +1,9 @@
+{{template "mail::layout" .}}
+
+{{define "content"}}
+<h1>Welcome to {{.SiteName}}</h1>
+<p>Hi {{.Name}}, an administrator has created your GoPress account with the <strong>{{.Role}}</strong> role.</p>
+{{if .LoginURL}}
+{{template "mail::button" (dict "Label" "Sign In to GoPress" "URL" .LoginURL)}}
+{{end}}
+{{end}}
