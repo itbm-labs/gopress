@@ -1,12 +1,23 @@
 package commands
 
 import (
-	"context"
-
 	laravel "go.laravel.com"
-	"go.laravel.com/schedule"
 )
 
-var All = []laravel.Command{}
-
-func Schedule(ctx context.Context, s *schedule.Schedule) {}
+// All registers all compiled GoPress WP-CLI-equivalent console commands.
+var All = []laravel.Command{
+	&PluginList{},
+	&PluginInstall{},
+	&PluginActivate{},
+	&PluginDeactivate{},
+	&ThemeList{},
+	&ThemeActivate{},
+	&UserCreate{},
+	&SiteList{},
+	&SiteCreate{},
+	&ImportWXR{},
+	&ExportWXR{},
+	&SearchReplace{},
+	&CacheFlush{},
+	&HealthCheck{},
+}
