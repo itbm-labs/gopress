@@ -1,0 +1,36 @@
+{
+    "id": "gopress.hello-banner",
+    "name": "Hello Banner",
+    "version": "1.0.0",
+    "min_cms_version": "1.0.0",
+    "author": "GoPress Team",
+    "description": "Reference out-of-process gRPC plugin demonstrating dynamic blocks, content filters, shortcodes, async events, custom HTTP routes, and HostService callbacks.",
+    "executables": {
+        "linux-amd64": "bin/hello-banner-linux-amd64",
+        "linux-arm64": "bin/hello-banner-linux-arm64",
+        "darwin-arm64": "bin/hello-banner-darwin-arm64",
+        "windows-amd64": "bin/hello-banner-windows-amd64.exe"
+    },
+    "permissions": [
+        "options:read",
+        "options:write",
+        "posts:read"
+    ],
+    "capabilities": [
+        "manage_hello_banners"
+    ],
+    "hooks": {
+        "blocks": [
+            "gopress.hello/banner"
+        ],
+        "shortcodes": [
+            "hello_badge"
+        ],
+        "filters": [
+            { "name": "post.content.render", "priority": 20 }
+        ],
+        "actions": [
+            "post.published"
+        ]
+    }
+}

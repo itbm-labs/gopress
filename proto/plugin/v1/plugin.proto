@@ -1,0 +1,156 @@
+syntax = "proto3";
+
+package gopress.plugin.v1;
+
+option go_package = "github.com/itbm-labs/gopress/gen/plugin/v1;pluginv1";
+
+// Implemented by each plugin binary. Called by GoPress core.
+service PluginService {
+  // Handshake callback passing the HashiCorp go-plugin GRPCBroker ID for HostService.
+  rpc Init(InitRequest) returns (InitResponse);
+
+  // Batched: renders all blocks belonging to this plugin on a page in one RPC.
+  rpc RenderBlocks(RenderBlocksRequest) returns (RenderBlocksResponse);
+
+  // Sequential: mutates a shared payload inside an ordered filter chain.
+  rpc ApplyFilter(FilterRequest) returns (FilterResponse);
+
+  // Fire-and-forget: handles async lifecycle events off the request path.
+  rpc HandleEvent(EventRequest) returns (EventResponse);
+
+  // Optional custom HTTP/API endpoint delegation (e.g., /api/v1/plugins/<id>/*).
+  rpc HandleHTTP(PluginHTTPRequest) returns (PluginHTTPResponse);
+}
+
+// Implemented by GoPress core (exposed via HashiCorp go-plugin GRPCBroker).
+service HostService {
+  rpc GetOption(GetOptionRequest) returns (GetOptionResponse);
+  rpc SetOption(SetOptionRequest) returns (SetOptionResponse);
+  rpc QueryPosts(QueryPostsRequest) returns (QueryPostsResponse);
+  rpc UpsertPost(UpsertPostRequest) returns (UpsertPostResponse);
+}
+
+message InitRequest {
+  uint32 host_broker_id = 1;
+  string plugin_id = 2;
+}
+
+message InitResponse {
+  bool ok = 1;
+}
+
+message RequestContext {
+  string site_id = 1;
+  string locale = 2;
+  string user_id = 3;
+  string current_path = 4;
+  string trace_parent = 5; // Propagates OpenTelemetry trace context
+}
+
+message BlockInput {
+  string instance_id = 1;    // Unique block UUID on the page
+  string block_type = 2;     // e.g. "acme/product-grid"
+  bytes attributes_json = 3; // Block settings from the editor
+  string inner_html = 4;     // Pre-rendered inner blocks, if any
+}
+
+message RenderBlocksRequest {
+  RequestContext context = 1;
+  repeated BlockInput blocks = 2;
+}
+
+message RenderedBlock {
+  string html = 1;
+  repeated string css_urls = 2;
+  repeated string js_urls = 3;
+}
+
+message RenderBlocksResponse {
+  // Keyed by BlockInput.instance_id
+  map<string, RenderedBlock> results = 1;
+}
+
+message FilterRequest {
+  RequestContext context = 1;
+  string hook_name = 2;
+  bytes payload = 3;
+}
+
+message FilterResponse {
+  bytes payload = 1;
+  bool halt = 2; // Optional short-circuit flag
+}
+
+message EventRequest {
+  string site_id = 1;
+  string event_name = 2;
+  bytes payload_json = 3;
+}
+
+message EventResponse {}
+
+message PluginHTTPRequest {
+  RequestContext context = 1;
+  string method = 2;
+  string path = 3;
+  map<string, string> headers = 4;
+  bytes body = 5;
+}
+
+message PluginHTTPResponse {
+  int32 status_code = 1;
+  map<string, string> headers = 2;
+  bytes body = 3;
+}
+
+message GetOptionRequest {
+  string site_id = 1;
+  string key = 2;
+}
+
+message GetOptionResponse {
+  bytes value_json = 1;
+  bool found = 2;
+}
+
+message SetOptionRequest {
+  string site_id = 1;
+  string key = 2;
+  bytes value_json = 3;
+}
+
+message SetOptionResponse {}
+
+message QueryPostsRequest {
+  string site_id = 1;
+  string post_type = 2;
+  string status = 3;
+  int32 limit = 4;
+  int32 offset = 5;
+}
+
+message PostSummary {
+  string id = 1;
+  string slug = 2;
+  string title = 3;
+  bytes meta_json = 4;
+}
+
+message QueryPostsResponse {
+  repeated PostSummary posts = 1;
+}
+
+message UpsertPostRequest {
+  string site_id = 1;
+  string id = 2; // Empty creates a new record
+  string post_type = 3;
+  string status = 4;
+  string slug = 5;
+  string title = 6;
+  bytes content_blocks_json = 7;
+  bytes meta_json = 8;
+}
+
+message UpsertPostResponse {
+  string id = 1;
+}
