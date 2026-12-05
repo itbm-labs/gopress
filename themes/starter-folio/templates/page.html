@@ -1,0 +1,10 @@
+{{template "parts/header.html" .}}
+<article class="gp-narrow">
+    <header class="gp-article-header">
+        <h1>{{.Post.Title}}</h1>
+    </header>
+    <div class="gp-content">
+        {{.RenderedHTML}}
+    </div>
+</article>
+{{template "parts/footer.html" .}}

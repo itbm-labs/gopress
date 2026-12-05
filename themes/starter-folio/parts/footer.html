@@ -1,0 +1,17 @@
+{{define "parts/footer.html"}}
+    </div>
+</main>
+<footer class="gp-footer">
+    <div class="gp-container gp-footer-inner">
+        <p>&copy; {{.Year}} {{.Site.Name}} &mdash; Built with <a href="https://github.com/itbm-labs/gopress">GoPress</a></p>
+        <nav class="gp-footer-nav" aria-label="Footer Navigation">
+            {{range index .Menus "footer"}}
+                <a href="{{.URL}}">{{.Label}}</a>
+            {{end}}
+        </nav>
+    </div>
+</footer>
+{{range .PluginJS}}<script src="{{.}}" defer></script>{{end}}
+</body>
+</html>
+{{end}}

@@ -1,0 +1,36 @@
+{{template "parts/header.html" .}}
+<section class="gp-hero">
+    <h1>{{.Site.Name}}</h1>
+    {{if .Site.Tagline}}<p>{{.Site.Tagline}}</p>{{end}}
+</section>
+
+<section class="gp-grid" aria-label="Latest Posts">
+    {{range .Posts}}
+        <article class="gp-card">
+            <div class="gp-card-meta">
+                {{if .PublishedAt}}<time datetime="{{.PublishedAt.Format "2006-01-02"}}">{{formatDate .PublishedAt}}</time>{{end}}
+                {{if .Author}}<span>&middot;</span><a href="/author/{{.Author.Username}}">{{.Author.Name}}</a>{{end}}
+            </div>
+            <h2><a href="{{postURL $.Site .}}">{{.Title}}</a></h2>
+            {{if .Excerpt}}<p>{{.Excerpt}}</p>{{end}}
+            {{if .Terms}}
+                <div class="gp-badges">
+                    {{range .Terms}}
+                        <span class="gp-badge">{{.Name}}</span>
+                    {{end}}
+                </div>
+            {{end}}
+        </article>
+    {{else}}
+        <p>No published posts yet. Sign in to <a href="/admin">GoPress Admin</a> to write your first post.</p>
+    {{end}}
+</section>
+
+{{if gt .TotalPages 1}}
+<nav class="gp-pagination" aria-label="Pagination">
+    <div>{{if .HasPrev}}<a href="{{.PrevURL}}">&larr; Newer posts</a>{{end}}</div>
+    <span>Page {{.Page}} of {{.TotalPages}}</span>
+    <div>{{if .HasNext}}<a href="{{.NextURL}}">Older posts &rarr;</a>{{end}}</div>
+</nav>
+{{end}}
+{{template "parts/footer.html" .}}

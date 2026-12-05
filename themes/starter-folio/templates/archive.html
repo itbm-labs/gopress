@@ -1,0 +1,21 @@
+{{template "parts/header.html" .}}
+<section class="gp-hero">
+    <h1>{{.ArchiveTitle}}</h1>
+    {{if .ArchiveDesc}}<p>{{.ArchiveDesc}}</p>{{end}}
+</section>
+
+<section class="gp-grid">
+    {{range .Posts}}
+        <article class="gp-card">
+            <div class="gp-card-meta">
+                {{if .PublishedAt}}<time datetime="{{.PublishedAt.Format "2006-01-02"}}">{{formatDate .PublishedAt}}</time>{{end}}
+                {{if .Author}}<span>&middot;</span><a href="/author/{{.Author.Username}}">{{.Author.Name}}</a>{{end}}
+            </div>
+            <h2><a href="{{postURL $.Site .}}">{{.Title}}</a></h2>
+            {{if .Excerpt}}<p>{{.Excerpt}}</p>{{end}}
+        </article>
+    {{else}}
+        <p>No entries found in this archive.</p>
+    {{end}}
+</section>
+{{template "parts/footer.html" .}}

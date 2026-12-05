@@ -1,0 +1,24 @@
+{{template "parts/header.html" .}}
+<section class="gp-hero">
+    <h1>Search{{if .SearchQuery}}: &ldquo;{{.SearchQuery}}&rdquo;{{end}}</h1>
+    <form method="get" action="/search" style="margin-top:1rem;display:flex;gap:0.5rem;max-width:30rem">
+        <input type="search" name="q" value="{{.SearchQuery}}" placeholder="Search posts and pages..." style="flex:1;padding:0.6rem 0.9rem;border:1px solid var(--gp-color-border);border-radius:0.5rem;background:var(--gp-color-surface);color:var(--gp-color-text)">
+        <button type="submit" class="gp-button" style="border:0;cursor:pointer">Search</button>
+    </form>
+</section>
+
+<section class="gp-grid">
+    {{range .Posts}}
+        <article class="gp-card">
+            <div class="gp-card-meta">
+                {{if .PublishedAt}}<time>{{formatDate .PublishedAt}}</time>{{end}}
+                <span>&middot;</span><span>{{.PostType}}</span>
+            </div>
+            <h2><a href="{{postURL $.Site .}}">{{.Title}}</a></h2>
+            {{if .Excerpt}}<p>{{.Excerpt}}</p>{{end}}
+        </article>
+    {{else}}
+        <p>No results matched your search query.</p>
+    {{end}}
+</section>
+{{template "parts/footer.html" .}}

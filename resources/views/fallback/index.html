@@ -1,0 +1,13 @@
+{{template "parts/header.html" .}}
+<section class="gp-list">
+    {{if .ArchiveTitle}}<h1 class="gp-archive-title">{{.ArchiveTitle}}</h1>{{end}}
+    {{range .Posts}}
+        <article class="gp-card">
+            <h2><a href="{{postURL $.Site .}}">{{.Title}}</a></h2>
+            {{if .Excerpt}}<p>{{.Excerpt}}</p>{{end}}
+        </article>
+    {{else}}
+        <p>No published entries yet.</p>
+    {{end}}
+</section>
+{{template "parts/footer.html" .}}

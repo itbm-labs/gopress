@@ -1,0 +1,74 @@
+{{template "parts/header.html" .}}
+<article class="gp-narrow">
+    <header class="gp-article-header">
+        <div class="gp-card-meta">
+            {{if .Post.PublishedAt}}<time datetime="{{.Post.PublishedAt.Format "2006-01-02"}}">{{formatDate .Post.PublishedAt}}</time>{{end}}
+            {{if .Post.Author}}<span>&middot;</span><a href="/author/{{.Post.Author.Username}}">{{.Post.Author.Name}}</a>{{end}}
+        </div>
+        <h1>{{.Post.Title}}</h1>
+        {{if .Post.Terms}}
+            <div class="gp-badges">
+                {{range .Post.Terms}}
+                    <a class="gp-badge" href="/taxonomy/{{if .Taxonomy}}{{.Taxonomy.Slug}}{{else}}category{{end}}/{{.Slug}}">{{.Name}}</a>
+                {{end}}
+            </div>
+        {{end}}
+    </header>
+
+    <div class="gp-content">
+        {{.RenderedHTML}}
+    </div>
+
+    {{if and .Site.CommentsEnabled (eq .Post.CommentStatus "open")}}
+    <section class="gp-comments" id="comments">
+        <h2>Discussion ({{len .Comments}})</h2>
+        {{if .FlashNotice}}<div class="gp-alert">{{.FlashNotice}}</div>{{end}}
+
+        {{range .Comments}}
+            <div class="gp-comment" id="comment-{{.ID}}">
+                <div class="gp-card-meta">
+                    <strong>{{.AuthorName}}</strong>
+                    <span>&middot;</span>
+                    <time>{{formatTime .CreatedAt}}</time>
+                </div>
+                <div>{{safeHTML .Content}}</div>
+                {{if .Replies}}
+                    <div class="gp-comment-replies">
+                        {{range .Replies}}
+                            <div class="gp-comment" id="comment-{{.ID}}">
+                                <div class="gp-card-meta">
+                                    <strong>{{.AuthorName}}</strong>
+                                    <span>&middot;</span>
+                                    <time>{{formatTime .CreatedAt}}</time>
+                                </div>
+                                <div>{{safeHTML .Content}}</div>
+                            </div>
+                        {{end}}
+                    </div>
+                {{end}}
+            </div>
+        {{else}}
+            <p>Be the first to share a comment.</p>
+        {{end}}
+
+        <form class="gp-comment-form" method="post" action="/posts/{{.Post.ID}}/comments">
+            <h3>Leave a Reply</h3>
+            {{if .CSRFToken}}<input type="hidden" name="_token" value="{{.CSRFToken}}">{{end}}
+            <div>
+                <label for="author_name">Name</label>
+                <input id="author_name" name="author_name" type="text" required value="{{if .CurrentUser}}{{.CurrentUser.Name}}{{end}}">
+            </div>
+            <div>
+                <label for="author_email">Email</label>
+                <input id="author_email" name="author_email" type="email" required value="{{if .CurrentUser}}{{.CurrentUser.Email}}{{end}}">
+            </div>
+            <div>
+                <label for="content">Comment</label>
+                <textarea id="content" name="content" rows="4" required></textarea>
+            </div>
+            <button type="submit">Post Comment</button>
+        </form>
+    </section>
+    {{end}}
+</article>
+{{template "parts/footer.html" .}}

@@ -1,0 +1,42 @@
+{{define "parts/header.html"}}
+<!DOCTYPE html>
+<html lang="{{.Site.Locale}}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Meta.Title}}</title>
+    <meta name="description" content="{{.Meta.Description}}">
+    <meta name="robots" content="{{.Meta.Robots}}">
+    {{if .Meta.Canonical}}<link rel="canonical" href="{{.Meta.Canonical}}">{{end}}
+    <meta property="og:type" content="{{.Meta.OGType}}">
+    <meta property="og:title" content="{{.Meta.Title}}">
+    <meta property="og:description" content="{{.Meta.Description}}">
+    <meta property="og:site_name" content="{{.Meta.SiteName}}">
+    {{if .Meta.OGImage}}<meta property="og:image" content="{{.Meta.OGImage}}">{{end}}
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="preconnect" href="https://fonts.bunny.net">
+    <link rel="stylesheet" href="https://fonts.bunny.net/css?family=inter:400,500,600|newsreader:400,500,600|jetbrains-mono:400">
+    <link rel="alternate" type="application/rss+xml" title="{{.Site.Name}} RSS" href="/feed">
+    <link rel="alternate" type="application/atom+xml" title="{{.Site.Name}} Atom" href="/feed/atom">
+    <style>{{.ThemeVarsCSS}}{{.CustomCSS}}</style>
+    {{range .Theme.Stylesheets}}<link rel="stylesheet" href="{{assetURL $.Theme .}}">{{end}}
+    {{range .PluginCSS}}<link rel="stylesheet" href="{{.}}">{{end}}
+    {{if .Meta.JSONLD}}<script type="application/ld+json">{{.Meta.JSONLD}}</script>{{end}}
+</head>
+<body>
+<header class="gp-header">
+    <div class="gp-container gp-header-inner">
+        <a class="gp-brand" href="/">{{.Site.Name}}</a>
+        <nav class="gp-nav" aria-label="Primary Navigation">
+            {{range index .Menus "primary"}}
+                <a href="{{.URL}}" {{if .Target}}target="{{.Target}}"{{end}}>{{.Label}}</a>
+            {{end}}
+            <form class="gp-search-mini" action="/search" method="get" role="search">
+                <input type="search" name="q" value="{{.SearchQuery}}" placeholder="Search..." aria-label="Search">
+            </form>
+        </nav>
+    </div>
+</header>
+<main class="gp-main">
+    <div class="gp-container">
+{{end}}

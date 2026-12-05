@@ -1,0 +1,32 @@
+{
+    "slug": "starter-folio",
+    "name": "Starter Folio",
+    "version": "1.0.0",
+    "author": "GoPress Team",
+    "description": "A clean, fast editorial publication theme demonstrating GoPress template hierarchy, block styling, and theme.json design tokens.",
+    "menu_locations": {
+        "primary": "Primary Header Navigation",
+        "footer": "Footer Navigation"
+    },
+    "widget_areas": ["sidebar", "footer-col-1", "footer-col-2"],
+    "stylesheets": ["style.css"],
+    "settings": {
+        "colors": {
+            "bg": "#fafaf9",
+            "surface": "#ffffff",
+            "text": "#18181b",
+            "muted": "#52525b",
+            "accent": "#1d6ce0",
+            "border": "#e4e4e7"
+        },
+        "typography": {
+            "heading": "\"Newsreader\", Georgia, Cambria, serif",
+            "body": "\"Inter\", -apple-system, BlinkMacSystemFont, sans-serif",
+            "mono": "\"JetBrains Mono\", ui-monospace, monospace"
+        },
+        "layout": {
+            "content-width": "740px",
+            "wide-width": "1080px"
+        }
+    }
+}
