@@ -279,7 +279,7 @@ export interface PrivacyRequest {
     email: string;
     request_type: string;
     status: string;
-    export_path?: string | null;
+    artifact_path?: string | null;
     workflow_run_id?: string | null;
     created_at: string;
     completed_at?: string | null;

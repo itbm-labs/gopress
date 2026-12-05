@@ -166,6 +166,8 @@ func Match(structure, path string, query url.Values, cptBases map[string]string)
 }
 
 // NeedsCanonicalRedirect reports whether the request path differs from the canonical URL.
+// Trailing slashes are normalized before comparison because Go HTTP routers strip
+// trailing slashes from incoming paths before dispatching fallback handlers.
 func NeedsCanonicalRedirect(reqPath, reqRawQuery, canonical string) bool {
 	if strings.Contains(canonical, "?") {
 		current := reqPath
@@ -174,5 +176,24 @@ func NeedsCanonicalRedirect(reqPath, reqRawQuery, canonical string) bool {
 		}
 		return current != canonical
 	}
-	return reqPath != canonical
+	normReq := strings.TrimRight(reqPath, "/")
+	if normReq == "" {
+		normReq = "/"
+	}
+	normCanon := strings.TrimRight(canonical, "/")
+	if normCanon == "" {
+		normCanon = "/"
+	}
+	if normReq != normCanon {
+		return true
+	}
+	// Redirect plain permalink queries (/?p=123 or /?page_id=45) to pretty canonical URLs.
+	if reqRawQuery != "" {
+		if q, err := url.ParseQuery(reqRawQuery); err == nil {
+			if q.Get("p") != "" || q.Get("page_id") != "" {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -33,6 +33,7 @@ type Comment struct {
 	CreatedAt   time.Time               `json:"created_at"`
 	UpdatedAt   time.Time               `json:"updated_at"`
 
+	Site *Site `json:"site,omitzero" model:"belongs_to"`
 	Post *Post `json:"post,omitzero" model:"belongs_to"`
 	User *User `json:"user,omitzero" model:"belongs_to"`
 }

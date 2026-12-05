@@ -439,7 +439,7 @@ export default function SettingsIndex({ site, pages, webhooks, privacyRequests }
                                             <div className="font-semibold text-slate-900">{req.email}</div>
                                             <div className="font-mono text-[11px] text-slate-500">
                                                 {req.request_type} · {req.status}
-                                                {req.export_path ? ` · ${req.export_path}` : ''}
+                                                {req.artifact_path ? ` · ${req.artifact_path}` : ''}
                                             </div>
                                         </div>
                                         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-slate-700">

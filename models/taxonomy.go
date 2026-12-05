@@ -19,6 +19,7 @@ type Taxonomy struct {
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
 
+	Site  *Site  `json:"site,omitzero" model:"belongs_to"`
 	Terms []Term `json:"terms,omitzero" model:"has_many"`
 }
 
@@ -35,6 +36,7 @@ type Term struct {
 	CreatedAt   time.Time               `json:"created_at"`
 	UpdatedAt   time.Time               `json:"updated_at"`
 
+	Site     *Site     `json:"site,omitzero" model:"belongs_to"`
 	Taxonomy *Taxonomy `json:"taxonomy,omitzero" model:"belongs_to"`
 	Posts    []Post    `json:"posts,omitzero" model:"belongs_to_many,table=term_relationships,parent_column=term_id,related_column=post_id"`
 }

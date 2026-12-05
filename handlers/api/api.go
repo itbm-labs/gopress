@@ -67,6 +67,19 @@ func AuthenticateToken(r *web.Request) (*models.User, error) {
 	return rec.User, nil
 }
 
+// optionalBearerUser inspects an optional Bearer token on public read routes without
+// panicking when no auth middleware is attached to the route.
+func optionalBearerUser(r *web.Request) *models.User {
+	if r.BearerToken() == "" {
+		return nil
+	}
+	u, err := AuthenticateToken(r)
+	if err != nil {
+		return nil
+	}
+	return u
+}
+
 func Version(*web.Request) *web.Response {
 	return web.JSON(map[string]string{
 		"name":    "GoPress",
@@ -107,7 +120,7 @@ func PostsIndex(r *web.Request) *web.Response {
 		With("author", "terms", "featured_media")
 
 	// Unauthenticated callers can only read published content.
-	user := models.CurrentUser(r)
+	user := optionalBearerUser(r)
 	if user != nil && user.Can(models.CapEditPosts) && filters.Status != "" {
 		q = q.WhereEq("status", filters.Status)
 	} else {
@@ -154,7 +167,7 @@ func PostsShow(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if post.Status != models.PostStatusPublish {
-		user := models.CurrentUser(r)
+		user := optionalBearerUser(r)
 		if user == nil || (user.ID != post.AuthorID && !user.Can(models.CapEditOthersPosts)) {
 			return web.Abort(http.StatusNotFound)
 		}
@@ -820,7 +833,7 @@ func PluginProxy(r *web.Request) *web.Response {
 		Locale:      site.Locale,
 		CurrentPath: r.URL.Path,
 	}
-	if u := models.CurrentUser(r); u != nil {
+	if u := optionalBearerUser(r); u != nil {
 		reqCtx.UserId = strconv.FormatInt(u.ID, 10)
 	}
 
