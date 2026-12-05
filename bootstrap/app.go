@@ -9,12 +9,14 @@ import (
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/gopress/commands"
 	"github.com/itbm-labs/gopress/database/migrations"
 	"github.com/itbm-labs/gopress/database/schema"
 	"github.com/itbm-labs/gopress/database/seeders"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/listeners"
 	"github.com/itbm-labs/gopress/models"
@@ -35,10 +37,15 @@ func Options() laravel.Options {
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Web.Append(auth.Session[models.User]{})
+			m.Web.Append(multisite.ResolveMiddleware{})
 			m.Web.Append(inertia.Middleware{
-				Share:     share,
-				ErrorPage: "Error",
+				Share:          share,
+				ErrorPage:      "Error",
+				EncryptHistory: true,
 			})
+
+			m.API.Append(multisite.ResolveMiddleware{})
+			m.API.Append(middleware.ThrottlePerMinute(120).WithBucket("api"))
 		},
 		Views: resources.Views,
 
@@ -63,9 +70,19 @@ func share(r *web.Request) (inertia.Props, error) {
 		"name":   config.From(r).App.Name,
 		"status": r.Session().Get("status"),
 	}
-	if user := models.CurrentUser(r); user != nil {
-		props["auth"] = map[string]any{"user": user}
+	if site, ok := multisite.FromContext(r); ok {
+		props["site"] = map[string]any{
+			"id":           site.ID,
+			"name":         site.Name,
+			"domain":       site.Domain,
+			"active_theme": site.ActiveTheme,
+		}
 	}
-
+	if user := models.CurrentUser(r); user != nil {
+		props["auth"] = map[string]any{
+			"user":         user,
+			"capabilities": user.EffectiveCapabilities(),
+		}
+	}
 	return props, nil
 }
