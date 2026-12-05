@@ -15,9 +15,7 @@ export default function Error({ error }: Props) {
                     Error {error.status}
                 </p>
                 <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900">{error.message}</h1>
-                <p className="mt-2 text-sm text-slate-500">
-                    The page you requested could not be completed.
-                </p>
+                <p className="mt-2 text-sm text-slate-500">The page you requested could not be completed.</p>
                 <div className="mt-6 flex items-center justify-center gap-3">
                     <Link
                         href="/"
