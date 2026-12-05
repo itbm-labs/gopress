@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"go.laravel.com/laraveltest"
@@ -8,12 +10,24 @@ import (
 	"github.com/itbm-labs/gopress/bootstrap"
 )
 
+func repoRoot() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "."
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), ".."))
+}
+
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	root := repoRoot()
 	with = append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{
 			"APP_ENV":              "testing",
 			"APP_DEBUG":            "true",
-			"DATABASE_URL":         "sqlite:storage/test.sqlite",
+			"APP_URL":              "http://localhost",
+			"DATABASE_URL":         "sqlite:" + filepath.Join(root, "storage", "test.sqlite"),
+			"GOPRESS_THEMES_DIR":   filepath.Join(root, "themes"),
+			"GOPRESS_PLUGINS_DIR":  filepath.Join(root, "plugins"),
 			"BCRYPT_ROUNDS":        "4",
 			"BROADCAST_CONNECTION": "discard",
 			"CACHE_STORE":          "memory",
