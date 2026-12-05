@@ -42,36 +42,36 @@ type ThemeSettingsTokens struct {
 
 // TemplateData is passed to every rendered public theme template.
 type TemplateData struct {
-	Site           models.Site
-	Theme          ThemeJSON
-	Meta           seo.MetaTags
-	CurrentPath    string
-	SearchQuery    string
-	ArchiveTitle   string
-	ArchiveDesc    string
-	Post           *models.Post
-	Posts          []models.Post
-	RenderedHTML   template.HTML
-	Comments       []*models.CommentNode
-	Menus          map[string][]models.MenuItem
-	Categories     []models.Term
-	Tags           []models.Term
-	PluginCSS      []string
-	PluginJS       []string
-	ThemeVarsCSS   template.CSS
-	CustomCSS      template.CSS
-	CurrentUser    *models.User
-	Page           int
-	TotalPages     int
-	HasPrev        bool
-	HasNext        bool
-	PrevURL        string
-	NextURL        string
-	FlashNotice    string
-	FlashError     string
-	CSRFToken      string
-	Year           int
-	ResolvedFile   string
+	Site         models.Site
+	Theme        ThemeJSON
+	Meta         seo.MetaTags
+	CurrentPath  string
+	SearchQuery  string
+	ArchiveTitle string
+	ArchiveDesc  string
+	Post         *models.Post
+	Posts        []models.Post
+	RenderedHTML template.HTML
+	Comments     []*models.CommentNode
+	Menus        map[string][]models.MenuItem
+	Categories   []models.Term
+	Tags         []models.Term
+	PluginCSS    []string
+	PluginJS     []string
+	ThemeVarsCSS template.CSS
+	CustomCSS    template.CSS
+	CurrentUser  *models.User
+	Page         int
+	TotalPages   int
+	HasPrev      bool
+	HasNext      bool
+	PrevURL      string
+	NextURL      string
+	FlashNotice  string
+	FlashError   string
+	CSRFToken    string
+	Year         int
+	ResolvedFile string
 }
 
 // Engine discovers, validates, resolves, and renders themes with Child Theme inheritance
@@ -293,10 +293,10 @@ func (e *Engine) compileFirstMatch(theme ThemeJSON, candidates []string) (*templ
 }
 
 type templateLayer struct {
-	name     string
-	diskDir  string
-	embedFS  fs.FS
-	isEmbed  bool
+	name    string
+	diskDir string
+	embedFS fs.FS
+	isEmbed bool
 }
 
 func (l templateLayer) readTemplate(file string) (string, string, bool) {

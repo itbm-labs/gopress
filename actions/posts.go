@@ -13,8 +13,8 @@ import (
 	"go.laravel.com/event"
 	"go.laravel.com/model"
 
-	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
 	"github.com/itbm-labs/gopress/events"
+	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
 	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/permalinks"

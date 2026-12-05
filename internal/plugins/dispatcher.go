@@ -37,11 +37,11 @@ func (p *LoadedPlugin) recordRPC(d time.Duration, err error) {
 
 // PluginStats reports live observability metrics for Site Health.
 type PluginStats struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Version     string  `json:"version"`
-	RPCCount    int64   `json:"rpc_count"`
-	RPCErrors   int64   `json:"rpc_errors"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Version      string  `json:"version"`
+	RPCCount     int64   `json:"rpc_count"`
+	RPCErrors    int64   `json:"rpc_errors"`
 	AvgLatencyMs float64 `json:"avg_latency_ms"`
 }
 

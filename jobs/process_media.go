@@ -68,9 +68,9 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 	base := strings.TrimSuffix(path.Base(origPath), ext)
 
 	targets := []struct {
-		name  string
-		maxW  int
-		crop  bool
+		name string
+		maxW int
+		crop bool
 	}{
 		{"thumbnail", 150, true},
 		{"medium", 480, false},

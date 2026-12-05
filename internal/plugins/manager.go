@@ -73,7 +73,7 @@ func NewManager(
 	}
 }
 
-func (m *Manager) PluginsDir() string { return m.pluginsDir }
+func (m *Manager) PluginsDir() string      { return m.pluginsDir }
 func (m *Manager) Dispatcher() *Dispatcher { return m.dispatcher }
 
 // Discover scans pluginsDir for valid plugin directories containing manifest.json.
