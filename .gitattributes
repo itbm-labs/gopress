@@ -1,0 +1,5 @@
+* text=auto
+*.sh text eol=lf
+*.go text eol=lf
+*.proto text eol=lf
+*.pb.go linguist-generated=true
