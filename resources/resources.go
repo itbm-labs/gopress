@@ -6,6 +6,10 @@ import (
 )
 
 //go:embed views
-var files embed.FS
+var viewFiles embed.FS
 
-var Views, _ = fs.Sub(files, "views")
+//go:embed fallback
+var fallbackFiles embed.FS
+
+var Views, _ = fs.Sub(viewFiles, "views")
+var ThemeFallbacks fs.FS = fallbackFiles

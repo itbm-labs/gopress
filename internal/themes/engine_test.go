@@ -14,7 +14,7 @@ import (
 func TestTemplateHierarchyAndChildThemeInheritance(t *testing.T) {
 	// Point to repository themes directory relative to internal/themes.
 	themesDir := filepath.Join("..", "..", "themes")
-	engine := NewEngine(themesDir, resources.Views)
+	engine := NewEngine(themesDir, resources.ThemeFallbacks)
 
 	list, err := engine.ListThemes()
 	if err != nil {
@@ -53,7 +53,7 @@ func TestTemplateHierarchyAndChildThemeInheritance(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmp, "child", "theme.json"), []byte(`{"slug":"child","name":"Child","parent":"parent"}`), 0o644)
 	_ = os.WriteFile(filepath.Join(tmp, "child", "templates", "single-post-special.html"), []byte(`CHILD-SPECIAL:{{.Post.Title}}`), 0o644)
 
-	customEngine := NewEngine(tmp, resources.Views)
+	customEngine := NewEngine(tmp, resources.ThemeFallbacks)
 	special := models.Post{ID: 2, PostType: "post", Slug: "special", Title: "VIP"}
 	out, src, err := customEngine.Render("child", SingleCandidates(special), TemplateData{Site: site, Post: &special})
 	if err != nil {
