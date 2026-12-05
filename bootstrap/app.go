@@ -47,11 +47,12 @@ func Options() laravel.Options {
 		Schema:     schema.Dumps,
 		Seeders:    seeders.All,
 
-		Commands:  commands.All,
-		Schedule:  commands.Schedule,
-		Listeners: listeners.All,
-		Jobs:      jobs.All,
-		Workflows: workflows.All,
+		Commands:   commands.All,
+		Schedule:   commands.Schedule,
+		Listeners:  listeners.All,
+		Jobs:       jobs.All,
+		Workflows:  workflows.All,
+		Searchable: []any{models.Post{}},
 
 		Services: laravel.BuildServices(services.New),
 	}

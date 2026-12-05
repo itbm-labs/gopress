@@ -2,22 +2,103 @@ package models
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 )
 
 type User struct {
-	ID              int64      `json:"id"`
-	Name            string     `json:"name"`
-	Email           string     `json:"email"`
-	EmailVerifiedAt *time.Time `json:"email_verified_at"`
-	Password        string     `json:"-"`
-	RememberToken   *string    `json:"-"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID              int64             `json:"id"`
+	Name            string            `json:"name"`
+	Username        string            `json:"username"`
+	Email           string            `json:"email"`
+	EmailVerifiedAt *time.Time        `json:"email_verified_at"`
+	Password        string            `json:"-"`
+	RememberToken   *string           `json:"-"`
+	Role            Role              `json:"role" db:",default"`
+	Bio             *string           `json:"bio"`
+	AvatarURL       *string           `json:"avatar_url"`
+	WebsiteURL      *string           `json:"website_url"`
+	Locale          string            `json:"locale" db:",default"`
+	Capabilities    db.JSON[[]string] `json:"capabilities"`
+	TOTPEnabled     bool              `json:"totp_enabled" db:",default"`
+	TOTPSecret      *string           `json:"-"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+
+	Posts                []Post                `json:"posts,omitzero" model:"has_many,foreign_key=author_id"`
+	ApplicationPasswords []ApplicationPassword `json:"application_passwords,omitzero" model:"has_many"`
+}
+
+// Can reports whether the user possesses the specified capability.
+func (u *User) Can(capability string) bool {
+	if u == nil {
+		return false
+	}
+	if u.Role == RoleSuperAdmin {
+		return true
+	}
+	if slices.Contains(RoleCapabilities(u.Role), capability) {
+		return true
+	}
+	return slices.Contains(u.Capabilities.V, capability)
+}
+
+// EffectiveCapabilities returns the deduplicated list of capabilities for UI/API inspection.
+func (u *User) EffectiveCapabilities() []string {
+	if u == nil {
+		return nil
+	}
+	caps := RoleCapabilities(u.Role)
+	for _, extra := range u.Capabilities.V {
+		if !slices.Contains(caps, extra) {
+			caps = append(caps, extra)
+		}
+	}
+	return caps
+}
+
+func (u *User) IsAdmin() bool {
+	return u != nil && (u.Role == RoleAdministrator || u.Role == RoleSuperAdmin)
+}
+
+func (u *User) IsSuperAdmin() bool {
+	return u != nil && u.Role == RoleSuperAdmin
+}
+
+type ApplicationPassword struct {
+	ID          int64             `json:"id"`
+	UserID      int64             `json:"user_id"`
+	Label       string            `json:"label"`
+	TokenPrefix string            `json:"token_prefix"`
+	TokenHash   string            `json:"-"`
+	Scopes      db.JSON[[]string] `json:"scopes"`
+	LastUsedAt  *time.Time        `json:"last_used_at"`
+	ExpiresAt   *time.Time        `json:"expires_at"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+
+	User *User `json:"user,omitzero" model:"belongs_to"`
 }
 
 func CurrentUser(ctx context.Context) *User {
 	return auth.User[User](ctx)
+}
+
+func ManageUsers() auth.Ability[User] {
+	return RequireCapability(CapEditUsers)
+}
+
+func DeleteUser(target *User) auth.Ability[User] {
+	return func(_ context.Context, user *User) error {
+		if user.ID == target.ID {
+			return auth.Deny("You cannot delete your own account.")
+		}
+		if target.Role == RoleSuperAdmin && user.Role != RoleSuperAdmin {
+			return auth.Deny("Only a Super Admin can delete another Super Admin.")
+		}
+		return auth.Allow(user.Can(CapDeleteUsers))
+	}
 }
