@@ -21,4 +21,7 @@ var All = []db.Migration{
 	{Name: "2026_12_04_000011_create_plugins_table", Run: createPluginsTable},
 	{Name: "2026_12_04_000012_create_webhooks_table", Run: createWebhooksTable},
 	{Name: "2026_12_04_000013_create_privacy_requests_table", Run: createPrivacyRequestsTable},
+	{Name: "2026_12_27_000001_add_storage_bytes_to_posts", Run: addStorageBytesToPosts},
+	{Name: "2026_12_27_000002_sanitize_stored_raw_html", Run: sanitizeStoredRawHTML},
+	{Name: "2026_12_27_000003_move_roles_to_sites", Run: moveRolesToSites},
 }

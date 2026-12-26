@@ -74,6 +74,14 @@ Every site-scoped subsystem isolates by `site_id`:
 
 Supports WordPress permalink structures (`/%postname%/`, `/%year%/%monthnum%/%day%/%postname%/`, `/%year%/%monthnum%/%postname%/`, `/archives/%post_id%`, `plain`, and CPT rewrite bases). When a post's slug changes, `actions.RecordSlugHistory` appends the previous slug to `post.meta["_old_slugs"]`, enabling automatic `301 Moved Permanently` redirects. Plain `?p=<id>` requests also `301` redirect to the canonical pretty URL when pretty permalinks are enabled.
 
+### Roles, Storage, and Outgoing Requests
+
+- **Roles**: A user has one role on each site, in the `site_users` table. A user without a row there has no access to the site. Only the `super_admin` role is in the `users` table, and it applies to all sites. `models.CurrentUser` and all abilities use the role on the current site.
+- **Members**: When an administrator removes a user, the user loses access to that site only. GoPress deletes the account when the user has no other site.
+- **Storage quota**: `media.Add` refuses a file that does not fit in the quota of the site. The quota includes the resized copies of images. A Super Admin can change the quota in **Network Admin**.
+- **Metadata**: `internal/imagemeta` removes EXIF, XMP, and IPTC metadata from JPEG, PNG, WebP, HEIC, and AVIF files, and user data from MP4 and QuickTime files, before GoPress stores them. It keeps the color profile and the orientation. It does not change files that were in the library before.
+- **Outgoing requests**: `internal/outbound` connects only to public addresses. Webhooks and media imports use it.
+
 ### 5. Durable Workflows & Async Jobs (`workflows/`, `jobs/`)
 
 Powered by Laravel Go's durable workflow engine and queue workers:
@@ -81,7 +89,7 @@ Powered by Laravel Go's durable workflow engine and queue workers:
 - **`PublishScheduledPost`**: Persists a durable `SleepUntil(PublishAt)` across restarts and deploys, then verifies the post is still `future` before publishing, dispatching `PostPublished`, and purging caches.
 - **`EditorialApproval`**: Suspends on a typed `workflow.Token[ApprovalDecision]` (`WaitWithin`) until an Editor or Admin approves (publishes) or rejects (returns to draft) from the Block Editor.
 - **`GDPRPrivacyWorkflow`**: Builds a personal-data ZIP archive on local storage and emails a signed download link that is valid for 7 days (`export`), or anonymizes user comments to `Anonymous` / `erased@anonymous.invalid` (`erase`).
-- **`ProcessMediaAttachment`**: Extracts a dominant hex color and generates responsive `thumbnail`, `medium`, and `large` variants, without EXIF metadata, using `golang.org/x/image/draw.CatmullRom`.
+- **`ProcessMediaAttachment`**: Extracts a dominant hex color and generates responsive `thumbnail`, `medium`, and `large` variants, turned upright, using `golang.org/x/image/draw.CatmullRom`.
 - **`DispatchPluginEvent`**: Sends CMS events to active gRPC plugins, and queues a `DeliverWebhook` job for each webhook.
 - **`DeliverWebhook`**: Sends one HMAC-SHA256 signed event to one webhook. If the receiver does not reply with a success status, GoPress tries again, to a maximum of 5 attempts.
 - **`PublishDuePosts`**: Runs each minute. It publishes scheduled posts that have no workflow, such as imported posts.

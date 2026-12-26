@@ -101,11 +101,11 @@ Compile once (`go build -o gopress .`) and run any command directly from the sin
 | `./gopress plugin:deactivate <id>` | Deactivate a plugin for a site |
 | `./gopress theme:list` | List installed parent/child themes |
 | `./gopress theme:activate <slug>` | Switch active site theme and flush caches |
-| `./gopress user:create <user> <email>` | Create a user (`--role=editor --name=... --password=...`) |
+| `./gopress user:create <user> <email>` | Create a user (`--role=editor --site=<id> --name=... --password=...`) |
 | `./gopress user:password <user\|email>` | Set a new password (`--password=...`, or a random one) |
 | `./gopress site:list` | List multisite tenants |
 | `./gopress site:create <domain> <name>` | Provision a new multisite tenant (`--path=/ --theme=...`) |
-| `./gopress import:wxr <file.xml>` | Import a WordPress WXR 1.2 export (`--site=<id> --sync=false`) |
+| `./gopress import:wxr <file.xml>` | Import a WordPress WXR 1.2 export and download its media (`--site=<id> --sync=false`). The WordPress site must be online |
 | `./gopress export:wxr <out.xml>` | Export a site to WordPress WXR 1.2 XML |
 | `./gopress search-replace <old> <new>` | Replace text in posts, terms, menus, comments, options, and site settings (`--dry-run`) |
 | `./gopress cache:flush` | Flush options cache, anonymous page cache, and compiled themes |

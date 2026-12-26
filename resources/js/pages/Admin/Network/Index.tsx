@@ -2,13 +2,15 @@ import { router, useForm } from '@inertiajs/react';
 import { Globe, Plus } from 'lucide-react';
 import type { FormEvent } from 'react';
 import AdminLayout from '@/layouts/AdminLayout';
+import { megabytes } from '@/text';
 import type { Site } from '@/types/cms';
 
 interface NetworkIndexProps {
     sites: Site[];
+    storageBytes: Record<string, number>;
 }
 
-export default function NetworkIndex({ sites }: NetworkIndexProps) {
+export default function NetworkIndex({ sites, storageBytes }: NetworkIndexProps) {
     const form = useForm({
         domain: '',
         path: '/',
@@ -28,8 +30,22 @@ export default function NetworkIndex({ sites }: NetworkIndexProps) {
     const toggleArchive = (site: Site) => {
         router.patch(`/network/admin/sites/${site.id}`, {
             is_archived: !site.is_archived,
-            storage_quota_mb: site.storage_quota_mb,
         });
+    };
+
+    const updateQuota = (site: Site, input: HTMLInputElement) => {
+        const quota = Number(input.value);
+        if (quota === site.storage_quota_mb) return;
+        router.patch(
+            `/network/admin/sites/${site.id}`,
+            { storage_quota_mb: quota },
+            {
+                preserveScroll: true,
+                onError: () => {
+                    input.value = String(site.storage_quota_mb);
+                },
+            },
+        );
     };
 
     return (
@@ -71,7 +87,7 @@ export default function NetworkIndex({ sites }: NetworkIndexProps) {
                             <label className="mb-1 block font-semibold text-slate-700">Quota (MB)</label>
                             <input
                                 type="number"
-                                min={64}
+                                min={1}
                                 value={form.data.storage_quota_mb}
                                 onChange={(e) => form.setData('storage_quota_mb', Number(e.target.value))}
                                 className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
@@ -140,8 +156,21 @@ export default function NetworkIndex({ sites }: NetworkIndexProps) {
                                     </div>
                                     <div className="mt-0.5 font-mono text-[11px] text-slate-500">
                                         {s.domain}
-                                        {s.path} · theme: {s.active_theme} · quota: {s.storage_quota_mb} MB
+                                        {s.path} · theme: {s.active_theme}
                                     </div>
+                                    <label className="mt-1.5 flex items-center gap-1.5 text-slate-600">
+                                        {megabytes(storageBytes[s.id] ?? 0)} used of
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            aria-label={`Storage quota of ${s.name} in MB`}
+                                            defaultValue={s.storage_quota_mb}
+                                            onBlur={(e) => updateQuota(s, e.target)}
+                                            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                                            className="w-20 rounded-md border border-slate-200 px-2 py-1"
+                                        />
+                                        MB
+                                    </label>
                                 </div>
                                 {!s.is_primary && (
                                     <button

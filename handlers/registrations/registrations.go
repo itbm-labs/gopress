@@ -58,6 +58,7 @@ func Store(r *web.Request) *web.Response {
 		Username: form.Username,
 		Email:    form.Email,
 		Password: form.Password,
+		SiteID:   site.ID,
 		Role:     models.RoleSubscriber,
 		Locale:   site.Locale,
 	})

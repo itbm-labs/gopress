@@ -32,7 +32,7 @@ func (cmd *UserCreate) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&cmd.name, "name", "", "Display name (defaults to username)")
 	flags.StringVar(&cmd.role, "role", string(models.RoleSubscriber), "Role: super_admin, administrator, editor, author, contributor, subscriber")
 	flags.StringVar(&cmd.password, "password", "", "Account password (auto-generated if omitted)")
-	flags.Int64Var(&cmd.siteID, "site", 0, "Optional site ID to assign per-site role membership")
+	flags.Int64Var(&cmd.siteID, "site", 0, "Site on which the user gets the role (defaults to the primary site)")
 }
 
 func (*UserCreate) Arguments() []laravel.Argument {
@@ -51,10 +51,9 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
 		return fmt.Errorf("invalid email address %q", email)
 	}
-	if cmd.siteID > 0 {
-		if _, err := model.Find[models.Site](ctx, cmd.siteID); err != nil {
-			return fmt.Errorf("find site %d: %w", cmd.siteID, err)
-		}
+	site, err := resolveSite(ctx, cmd.siteID)
+	if err != nil {
+		return err
 	}
 
 	password, generated := passwordOrRandom(cmd.password)
@@ -63,24 +62,14 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 		Username: c.Args[0],
 		Email:    email,
 		Password: password,
+		SiteID:   site.ID,
 		Role:     role,
 	})
 	if err != nil {
 		return err
 	}
 
-	if cmd.siteID > 0 {
-		su := models.SiteUser{
-			SiteID: cmd.siteID,
-			UserID: u.ID,
-			Role:   role,
-		}
-		if err := model.Create(ctx, &su); err != nil {
-			return fmt.Errorf("created user #%d, but not the site membership: %w", u.ID, err)
-		}
-	}
-
-	c.Successf("Created user #%d %s <%s> with role %s.", u.ID, u.Username, u.Email, u.Role)
+	c.Successf("Created user #%d %s <%s> with role %s on site %d (%s).", u.ID, u.Username, u.Email, u.Role, site.ID, site.Name)
 	if generated {
 		c.Linef("Generated password: %s", password)
 	}

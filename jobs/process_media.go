@@ -20,13 +20,14 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/itbm-labs/gopress/internal/imagemeta"
 	"github.com/itbm-labs/gopress/models"
 )
 
 // ProcessMediaAttachment decodes an uploaded image attachment off the request path,
 // computes its dimensions and dominant color, and generates responsive variants
-// (thumbnail, medium, large) on the configured disk. The variants carry no EXIF
-// metadata. The original file is stored as uploaded.
+// (thumbnail, medium, large) on the configured disk. The variants are upright: they
+// carry no EXIF metadata that would tell a viewer to turn them.
 type ProcessMediaAttachment struct {
 	Attachment models.Post `queue:"model"`
 }
@@ -67,6 +68,11 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
+	orientation := imagemeta.Orientation(raw)
+	sideways := orientation >= 5
+	if sideways {
+		width, height = height, width
+	}
 	opaque := isOpaque(img)
 
 	dir := path.Dir(origPath)
@@ -84,6 +90,7 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 	}
 
 	sizes := map[string]any{}
+	storageBytes := int64(len(raw))
 	for _, t := range targets {
 		if width <= t.maxW && !t.crop {
 			continue
@@ -99,8 +106,12 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 			dstH = max(int(float64(height)*float64(t.maxW)/float64(width)), 1)
 		}
 
-		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), img, src, draw.Over, nil)
+		scaled := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		if sideways {
+			scaled = image.NewRGBA(image.Rect(0, 0, dstH, dstW))
+		}
+		draw.CatmullRom.Scale(scaled, scaled.Bounds(), img, src, draw.Over, nil)
+		dst := imagemeta.Upright(scaled, orientation)
 
 		var outBuf bytes.Buffer
 		outExt := ".jpg"
@@ -120,6 +131,7 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 		if err := disk.Put(ctx, variantPath, outBuf.Bytes()); err != nil {
 			return fmt.Errorf("store variant %s: %w", variantPath, err)
 		}
+		storageBytes += int64(outBuf.Len())
 		variantURL, _ := disk.URL(ctx, variantPath)
 		sizes[t.name] = map[string]any{
 			"path":   variantPath,
@@ -149,7 +161,10 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 		"sizes":          sizes,
 		"processed":      true,
 	})
-	return model.Update(ctx, &latest, db.Values{"meta": db.JSON[map[string]any]{V: meta}})
+	return model.Update(ctx, &latest, db.Values{
+		"meta":          db.JSON[map[string]any]{V: meta},
+		"storage_bytes": storageBytes,
+	})
 }
 
 func isOpaque(img image.Image) bool {

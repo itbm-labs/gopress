@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"time"
 
 	"go.laravel.com/auth"
@@ -70,15 +69,17 @@ type Post struct {
 	SEO             db.JSON[PostSEO]        `json:"seo"`
 	Template        string                  `json:"template" db:",default"`
 	MimeType        string                  `json:"mime_type" db:",default"`
-	MenuOrder       int                     `json:"menu_order" db:",default"`
-	CommentStatus   string                  `json:"comment_status" db:",default"`
-	CommentCount    int64                   `json:"comment_count" db:",default"`
-	LockedBy        *int64                  `json:"locked_by"`
-	LockedAt        *time.Time              `json:"locked_at"`
-	PublishedAt     *time.Time              `json:"published_at" search:"filterable,sortable"`
-	TrashedAt       *time.Time              `json:"trashed_at"`
-	CreatedAt       time.Time               `json:"created_at" search:"sortable"`
-	UpdatedAt       time.Time               `json:"updated_at"`
+	// StorageBytes is the size of the files of an attachment, for the storage quota.
+	StorageBytes  int64      `json:"-" db:",default"`
+	MenuOrder     int        `json:"menu_order" db:",default"`
+	CommentStatus string     `json:"comment_status" db:",default"`
+	CommentCount  int64      `json:"comment_count" db:",default"`
+	LockedBy      *int64     `json:"locked_by"`
+	LockedAt      *time.Time `json:"locked_at"`
+	PublishedAt   *time.Time `json:"published_at" search:"filterable,sortable"`
+	TrashedAt     *time.Time `json:"trashed_at"`
+	CreatedAt     time.Time  `json:"created_at" search:"sortable"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 
 	Site          *Site          `json:"site,omitzero" model:"belongs_to"`
 	Author        *User          `json:"author,omitzero" model:"belongs_to,foreign_key=author_id"`
@@ -141,7 +142,7 @@ type PostRevision struct {
 }
 
 func CreatePost(postType string) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		if postType == "page" {
 			return auth.Allow(user.Can(CapEditPages))
 		}
@@ -149,11 +150,11 @@ func CreatePost(postType string) auth.Ability[User] {
 			return auth.Allow(user.Can(CapUploadFiles))
 		}
 		return auth.Allow(user.Can(CapEditPosts))
-	}
+	})
 }
 
 func UpdatePost(post *Post) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		if post.PostType == "page" {
 			return auth.Allow(user.Can(CapEditPages))
 		}
@@ -165,11 +166,11 @@ func UpdatePost(post *Post) auth.Ability[User] {
 			return auth.Allow(user.Can(CapEditPublishedPosts))
 		}
 		return auth.Allow(user.Can(CapEditPosts))
-	}
+	})
 }
 
 func PublishPost(post *Post) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		if !user.Can(CapPublishPosts) {
 			return auth.Deny("Your role cannot publish content directly; save as pending review.")
 		}
@@ -177,11 +178,11 @@ func PublishPost(post *Post) auth.Ability[User] {
 			return auth.Deny("You cannot publish another author's content.")
 		}
 		return nil
-	}
+	})
 }
 
 func DeletePost(post *Post) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		if post.PostType == "page" && !user.Can(CapEditPages) {
 			return auth.Allow(false)
 		}
@@ -192,7 +193,7 @@ func DeletePost(post *Post) auth.Ability[User] {
 			return auth.Allow(user.Can(CapDeletePosts))
 		}
 		return auth.Allow(user.Can(CapDeleteOthersPosts))
-	}
+	})
 }
 
 // UpdateMedia allows people to change their own uploads, and editors to change all of them.
@@ -206,7 +207,7 @@ func DeleteMedia(att *Post) auth.Ability[User] {
 }
 
 func mediaAbility(att *Post, othersCapability string) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		return auth.Allow(user.Can(CapUploadFiles) && (user.ID == att.AuthorID || user.Can(othersCapability)))
-	}
+	})
 }

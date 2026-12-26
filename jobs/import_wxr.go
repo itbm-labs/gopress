@@ -56,6 +56,8 @@ func (j ImportWXR) Handle(ctx context.Context) error {
 		"terms", summary.Terms,
 		"posts", summary.Posts,
 		"comments", summary.Comments,
+		"media", summary.Media,
+		"media_failed", summary.MediaFailed,
 	)
 	return storage.Use(diskName).Delete(ctx, j.StoragePath)
 }

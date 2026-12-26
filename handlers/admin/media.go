@@ -33,8 +33,14 @@ func MediaIndex(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	used, err := media.Usage(r, site.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	return inertia.Render("Admin/Media/Index", inertia.Props{
-		"media": items,
+		"media":   items,
+		"storage": map[string]int64{"used_bytes": used, "quota_mb": site.StorageQuotaMB},
 	})
 }
 

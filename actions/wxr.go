@@ -30,10 +30,14 @@ type WXRImportSummary struct {
 	Terms    int `json:"terms"`
 	Posts    int `json:"posts"`
 	Comments int `json:"comments"`
+	Media    int `json:"media"`
+	// MediaFailed counts the files that the import could not download or store.
+	MediaFailed int `json:"media_failed"`
 }
 
 // ImportWXRDocument imports authors, taxonomies/terms, posts/pages/CPTs, meta, and comments
-// from a parsed WordPress WXR 1.2 document into the target site.
+// from a parsed WordPress WXR 1.2 document into the target site. It downloads the uploads
+// from the WordPress site, which must still be online.
 func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document) (WXRImportSummary, error) {
 	var summary WXRImportSummary
 
@@ -86,13 +90,17 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 				Username:     username,
 				Email:        email,
 				Password:     pw,
-				Role:         models.RoleAuthor,
+				Role:         models.RoleSubscriber,
 				Locale:       site.Locale,
 				Capabilities: db.JSON[[]string]{V: []string{}},
 			}
-			if err := model.Create(ctx, &u); err == nil {
-				summary.Authors++
+			if err := model.Create(ctx, &u); err != nil {
+				return summary, err
 			}
+			if err := SetRole(ctx, site.ID, &u, models.RoleAuthor); err != nil {
+				return summary, err
+			}
+			summary.Authors++
 		}
 		if u.ID > 0 {
 			authorByLogin[a.Login] = u.ID
@@ -174,16 +182,36 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		}
 	}
 
-	// 3. Import items (posts, pages, CPTs) and comments.
+	authorOf := func(item wxr.Item) int64 {
+		if id, ok := authorByLogin[item.AuthorLogin]; ok {
+			return id
+		}
+		return fallbackAuthor.ID
+	}
+
+	// 3. Import media first, because posts refer to it.
+	uploads := newMediaImport(site)
+	for _, item := range doc.Items {
+		if item.PostType != "attachment" || item.AttachmentURL == "" {
+			continue
+		}
+		added, err := uploads.add(ctx, item, authorOf(item))
+		if err != nil {
+			return summary, err
+		}
+		if added {
+			summary.Media++
+		} else {
+			summary.MediaFailed++
+		}
+	}
+
+	// 4. Import items (posts, pages, CPTs) and comments.
 	for i, item := range doc.Items {
 		if slices.Contains(internalPostTypes, item.PostType) {
 			continue
 		}
 		item.PostType = str.LimitWith(item.PostType, 64, "")
-		authorID := fallbackAuthor.ID
-		if id, ok := authorByLogin[item.AuthorLogin]; ok {
-			authorID = id
-		}
 		slugSeed := item.Slug
 		if slugSeed == "" {
 			slugSeed = item.Title
@@ -202,7 +230,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		} else {
 			delete(meta, "_old_slugs")
 		}
-		cleanHTML := blocks.SanitizePostHTML(item.Content)
+		cleanHTML := blocks.SanitizePostHTML(uploads.rewrite(item.Content))
 		contentBlocks := []models.BlockNode{
 			{
 				InstanceID: fmt.Sprintf("wxr-%d", i+1),
@@ -213,7 +241,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 
 		post := models.Post{
 			SiteID:        site.ID,
-			AuthorID:      authorID,
+			AuthorID:      authorOf(item),
 			PostType:      item.PostType,
 			Status:        importedStatus(item),
 			Slug:          slug,
@@ -225,6 +253,10 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			SEO:           db.JSON[models.PostSEO]{V: models.PostSEO{}},
 			CommentStatus: "open",
 		}
+		if id, ok := uploads.ids[item.Meta["_thumbnail_id"]]; ok {
+			post.FeaturedMediaID = &id
+		}
+		delete(meta, "_thumbnail_id") // the ID means nothing on this site
 		if item.CommentStatus != "" && item.CommentStatus != "open" {
 			post.CommentStatus = "closed"
 		}
@@ -388,6 +420,7 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 			authorLogin = u.Username
 		}
 		item := wxr.Item{
+			ID:            strconv.FormatInt(p.ID, 10),
 			Title:         p.Title,
 			Slug:          p.Slug,
 			PostType:      p.PostType,
@@ -414,8 +447,19 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 				Name:     t.Name,
 			})
 		}
-		for k, v := range p.Meta.V {
-			item.Meta[k] = exportedMeta(v)
+		if p.PostType == "attachment" {
+			item.AttachmentURL = p.MetaString("url")
+			if strings.HasPrefix(item.AttachmentURL, "/") {
+				item.AttachmentURL = strings.TrimRight(baseURL, "/") + item.AttachmentURL
+			}
+			item.Meta["_wp_attachment_image_alt"] = p.MetaString("alt_text")
+		} else {
+			for k, v := range p.Meta.V {
+				item.Meta[k] = exportedMeta(v)
+			}
+		}
+		if p.FeaturedMediaID != nil {
+			item.Meta["_thumbnail_id"] = strconv.FormatInt(*p.FeaturedMediaID, 10)
 		}
 		for _, cm := range p.Comments {
 			approved := "0"
@@ -482,8 +526,7 @@ func ensureTaxonomy(ctx context.Context, siteID int64, slug, label, rewriteSlug 
 }
 
 // internalPostTypes lists the WordPress post types that hold no content that GoPress can
-// show, such as menu entries and theme settings, and uploads, whose files are not in the
-// export.
+// show, such as menu entries and theme settings, and uploads, which mediaImport handles.
 var internalPostTypes = []string{
 	"attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset",
 	"oembed_cache", "user_request", "wp_template", "wp_template_part", "wp_global_styles",

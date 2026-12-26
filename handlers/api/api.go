@@ -597,7 +597,7 @@ func UsersIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageUsers()); err != nil {
 		return web.Fail(err)
 	}
-	users, err := model.Query[models.User]().OrderBy("id").Get(r)
+	users, err := actions.SiteMembers(r, multisite.Current(r).ID)
 	if err != nil {
 		return web.Fail(err)
 	}

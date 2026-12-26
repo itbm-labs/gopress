@@ -22,4 +22,5 @@
 /storage/framework/air
 /storage/framework/air-queue
 /plugins/*/bin/
+/storage/plugins
 Thumbs.db

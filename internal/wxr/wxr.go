@@ -43,6 +43,7 @@ type Term struct {
 }
 
 type Item struct {
+	ID          string
 	Title       string
 	Slug        string
 	PostType    string
@@ -57,6 +58,8 @@ type Item struct {
 	Categories    []ItemCategory
 	Meta          map[string]string
 	Comments      []Comment
+	// AttachmentURL is the address of the file of an attachment.
+	AttachmentURL string
 }
 
 type ItemCategory struct {
@@ -252,6 +255,10 @@ func Parse(r io.Reader) (*Document, error) {
 				switch currentElem.Local {
 				case "title":
 					curItem.Title += val
+				case "post_id":
+					curItem.ID += val
+				case "attachment_url":
+					curItem.AttachmentURL += val
 				case "post_name":
 					curItem.Slug += val
 				case "post_type":
@@ -452,11 +459,15 @@ func (x *exporter) item(item Item) {
 	x.tag("dc:creator", item.AuthorLogin)
 	x.tag("content:encoded", item.Content)
 	x.tag("excerpt:encoded", item.Excerpt)
+	x.tag("wp:post_id", item.ID)
 	x.tag("wp:post_name", item.Slug)
 	x.tag("wp:post_type", item.PostType)
 	x.tag("wp:status", item.Status)
 	x.tag("wp:comment_status", item.CommentStatus)
 	x.date("wp:post_date_gmt", item.PublishedAt)
+	if item.AttachmentURL != "" {
+		x.tag("wp:attachment_url", item.AttachmentURL)
+	}
 	for _, c := range item.Categories {
 		x.raw(fmt.Sprintf(`    <category domain="%s" nicename="%s">%s</category>`+"\n", escape(c.Domain), escape(c.NiceName), escape(c.Name)))
 	}

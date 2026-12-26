@@ -49,7 +49,12 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
     };
 
     const deleteUser = (user: User) => {
-        if (!window.confirm(`Remove user "${user.name}" (${user.email})? Their content moves to your account.`)) return;
+        if (
+            !window.confirm(
+                `Remove "${user.name}" (${user.email}) from this site? Their content on this site moves to your account. GoPress deletes their account if they have no other site.`,
+            )
+        )
+            return;
         router.delete(`/admin/users/${user.id}`);
     };
 
@@ -107,7 +112,9 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                     {/* Users Table */}
                     <section className="rounded-xl border border-slate-200 bg-white shadow-2xs">
                         <div className="border-b border-slate-100 px-5 py-3.5">
-                            <h2 className="text-sm font-semibold text-slate-900">Team Members ({users.length})</h2>
+                            <h2 className="text-sm font-semibold text-slate-900">
+                                Members of This Site ({users.length})
+                            </h2>
                         </div>
                         <div className="overflow-x-auto">
                             <table className="w-full text-left text-xs">
@@ -147,7 +154,7 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                                                         type="button"
                                                         onClick={() => deleteUser(u)}
                                                         className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                                        title="Remove user"
+                                                        title="Remove from this site"
                                                     >
                                                         <Trash2 className="h-4 w-4" />
                                                     </button>
@@ -169,6 +176,10 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                             <UserPlus className="h-4 w-4 text-brand-600" />
                             <h2 className="text-sm font-semibold text-slate-900">Invite / Add User</h2>
                         </div>
+                        <p className="mb-3 text-xs text-slate-500">
+                            If the email address already has an account, that account gets access to this site and keeps
+                            its name and password.
+                        </p>
                         <div className="space-y-3 text-xs">
                             <input
                                 type="text"
@@ -219,7 +230,7 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                                 disabled={userForm.processing}
                                 className="w-full rounded-lg bg-brand-600 py-2 font-semibold text-white hover:bg-brand-700"
                             >
-                                Create User
+                                Add User
                             </button>
                         </div>
                     </form>

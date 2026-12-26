@@ -35,7 +35,7 @@ func Dashboard(r *web.Request) *web.Response {
 			pagesCount, _ := model.Query[models.Post]().WhereEq("site_id", site.ID).WhereEq("post_type", "page").WhereNe("status", models.PostStatusTrash).Count(ctx)
 			mediaCount, _ := model.Query[models.Post]().WhereEq("site_id", site.ID).WhereEq("post_type", "attachment").Count(ctx)
 			pendingComments, _ := model.Query[models.Comment]().WhereEq("site_id", site.ID).WhereEq("status", models.CommentStatusPending).Count(ctx)
-			usersCount, _ := model.Query[models.User]().Count(ctx)
+			usersCount, _ := model.Query[models.SiteUser]().WhereEq("site_id", site.ID).Count(ctx)
 			activePlugins := len(services.From(ctx).Plugins.Health())
 
 			return map[string]any{

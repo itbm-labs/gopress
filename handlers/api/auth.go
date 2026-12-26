@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/models"
 )
 
@@ -63,13 +64,14 @@ func authorizePostType(ctx context.Context, postType string) error {
 }
 
 // optionalUser returns the owner of the Application Password on a public route. Without a
-// valid password that has the scope, the caller is anonymous and gets nil.
+// valid password that has the scope, the caller is anonymous and gets nil. The owner has
+// their role on the current site.
 func optionalUser(r *web.Request, scope string) *models.User {
 	password, err := findPassword(r)
 	if err != nil || !password.Allows(scope) {
 		return nil
 	}
-	return password.User
+	return models.OnSite(r, password.User, multisite.Current(r).ID)
 }
 
 // findPassword returns the valid Application Password in the Authorization header, or nil.

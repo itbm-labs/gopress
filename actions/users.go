@@ -26,11 +26,13 @@ type UserInput struct {
 	Username string
 	Email    string
 	Password string
-	Role     models.Role
-	Locale   string
+	// SiteID is the site on which the account gets Role.
+	SiteID int64
+	Role   models.Role
+	Locale string
 }
 
-// CreateUser stores a new account. The caller must check that the email address is
+// CreateUser stores a new account and returns it with its role on the site. The caller must check that the email address is
 // valid and that the current user may grant the role.
 func CreateUser(ctx context.Context, in UserInput) (models.User, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
@@ -69,11 +71,17 @@ func CreateUser(ctx context.Context, in UserInput) (models.User, error) {
 		Username:     username,
 		Email:        email,
 		Password:     password,
-		Role:         in.Role,
+		Role:         models.RoleSubscriber,
 		Locale:       locale,
 		Capabilities: db.JSON[[]string]{V: []string{}},
 	}
-	err = model.Create(ctx, &user)
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := model.Create(ctx, &user); err != nil {
+			return err
+		}
+		return SetRole(ctx, in.SiteID, &user, in.Role)
+	})
+	user.Role = in.Role
 	return user, err
 }
 
@@ -92,19 +100,6 @@ func hashPassword(ctx context.Context, password string) (string, error) {
 		return "", invalid("password", "The password must have at least 8 characters.")
 	}
 	return hash.Make(ctx, password)
-}
-
-// DeleteUser deletes an account and gives its posts, media, and revisions to heir. The
-// database would otherwise delete that content with the account.
-func DeleteUser(ctx context.Context, user, heir *models.User) error {
-	return db.Transaction(ctx, func(ctx context.Context) error {
-		for _, table := range []string{"posts", "post_revisions"} {
-			if _, err := db.Table(table).WhereEq("author_id", user.ID).Update(ctx, db.Values{"author_id": heir.ID}); err != nil {
-				return err
-			}
-		}
-		return model.Delete(ctx, user)
-	})
 }
 
 // claimUsername converts a username that a person chose to its stored form, and

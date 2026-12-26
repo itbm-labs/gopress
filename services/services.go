@@ -3,11 +3,13 @@ package services
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 
+	"github.com/itbm-labs/gopress/internal/outbound"
 	"github.com/itbm-labs/gopress/internal/plugins"
 	"github.com/itbm-labs/gopress/internal/themes"
 	"github.com/itbm-labs/gopress/resources"
@@ -19,6 +21,8 @@ type Services struct {
 	Plugins      *plugins.Manager
 	Dispatcher   *plugins.Dispatcher
 	HostServer   *plugins.HostServer
+	Outbound     *outbound.Policy
+	OutboundHTTP *http.Transport
 	PageCacheTTL time.Duration
 	DefaultTheme string
 }
@@ -35,14 +39,27 @@ func New(env *config.Env, app *laravel.App) Services {
 	logger := slog.Default()
 	dispatcher := plugins.NewDispatcher(logger, blockTimeout, filterTimeout)
 	themeEngine := themes.NewEngine(themesDir, resources.ThemeFallbacks, dispatcher.RewriteSlug)
+	pluginDataDir := env.String("GOPRESS_PLUGIN_STORAGE_DIR", "storage/plugins")
+	sandbox, err := plugins.ParseSandboxMode(env.String("GOPRESS_PLUGIN_SANDBOX", ""))
+	if err != nil {
+		logger.Error("GOPRESS_PLUGIN_SANDBOX is not valid, so plugins start only in a sandbox", "err", err)
+	}
 	hostServer := plugins.NewHostServer(app.Context(context.Background()), plugins.DBHostBackend{})
-	pluginManager := plugins.NewManager(pluginsDir, logger, dispatcher, hostServer)
+	pluginManager := plugins.NewManager(pluginsDir, pluginDataDir, sandbox, logger, dispatcher, hostServer)
+
+	policy, err := outbound.NewPolicy(env.String("GOPRESS_OUTBOUND_ALLOWED_NETWORKS", ""))
+	if err != nil {
+		logger.Error("GOPRESS_OUTBOUND_ALLOWED_NETWORKS is not valid, so GoPress permits only public addresses", "err", err)
+		policy = &outbound.Policy{}
+	}
 
 	return Services{
 		Themes:       themeEngine,
 		Plugins:      pluginManager,
 		Dispatcher:   dispatcher,
 		HostServer:   hostServer,
+		Outbound:     policy,
+		OutboundHTTP: policy.Transport(),
 		PageCacheTTL: pageCacheTTL,
 		DefaultTheme: defaultTheme,
 	}
