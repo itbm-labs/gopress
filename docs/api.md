@@ -15,7 +15,7 @@ curl -H "Authorization: Bearer gp_your_token_here" \
      http://127.0.0.1:8000/api/v1/users/me
 ```
 
-Every write endpoint enforces the authenticated user's exact WordPress RBAC capability matrix (for example, Contributors cannot publish directly; Subscribers cannot create posts or manage settings).
+Every write endpoint enforces the authenticated user's exact WordPress RBAC capability matrix (for example, Contributors cannot publish directly; Subscribers cannot create posts or manage settings). The role is the role of the user on the site that receives the request. A user without a role on that site has no write access to it.
 
 ---
 
@@ -97,3 +97,5 @@ Configure webhooks in **Admin → Settings → Webhooks**. When subscribed event
 - `X-GoPress-Signature-256`: `sha256=<hex>` HMAC signature computed with your webhook secret over the raw JSON request body. GoPress sends it only if the webhook has a secret
 
 Reply with a `2xx` status. For all other replies, GoPress tries again after 10 seconds, 1 minute, 10 minutes, and 1 hour. Then it stops.
+
+A webhook can call only public addresses. To permit an address on your internal network, add it to `GOPRESS_OUTBOUND_ALLOWED_NETWORKS`, for example `10.0.5.0/24,192.168.1.20`. GoPress does not use a proxy for webhooks.

@@ -91,10 +91,33 @@ plugins/
 
 A plugin does not receive the environment variables of the server, because they contain secrets such as `APP_KEY` and the database password. It receives only these variables:
 
-- Variables that programs need to operate, such as `PATH`, `HOME`, `TZ`, `LANG`, and the proxy and TLS certificate variables.
+- Variables that programs need to operate, such as `PATH`, `TZ`, `LANG`, and the proxy and TLS certificate variables.
 - Variables whose names start with `GOPRESS_PLUGIN_ENV_`. Use this prefix to give a setting to plugins. All plugins can read these variables.
 
-> **Warning:** A plugin is not in a sandbox. It runs with the operating system account of the server, so it can read the files that the server can read, including `.env`. Install only plugins that you trust.
+- `GOPRESS_PLUGIN_DATA_DIR`, which is the directory where the plugin can keep files. `HOME` has the same value.
+- `TMPDIR`, which is a directory for temporary files. GoPress deletes it when the plugin stops.
+
+### Sandbox
+
+On Linux, GoPress starts each plugin in a sandbox. The sandbox uses Landlock, which is a part of the Linux kernel from version 5.13. In the sandbox, a plugin can use only these files:
+
+- Its own directory in `plugins/`, which it can only read.
+- Its data directory and its temporary directory, which it can read and change.
+- System files that programs need, such as libraries, TLS certificates, and the DNS configuration. It can only read them.
+
+A plugin cannot read `.env`, the database file, the uploads, or the environment of the server. From Linux 6.12, it also cannot send signals to the server.
+
+Set `GOPRESS_PLUGIN_SANDBOX` to select what GoPress does:
+
+| Value | Result |
+| --- | --- |
+| `on` (default) | GoPress uses the sandbox if the operating system has it. If not, GoPress writes a warning to the log and starts the plugin without the sandbox. |
+| `required` | GoPress starts plugins only in the sandbox. Use this value in production. |
+| `off` | GoPress does not use the sandbox. |
+
+Set `GOPRESS_PLUGIN_STORAGE_DIR` to change the location of the data directories. The default is `storage/plugins`.
+
+> **Warning:** The sandbox does not limit network access. A plugin can connect to other computers and to services on the server. Install only plugins that you trust.
 
 ### Hooks
 
