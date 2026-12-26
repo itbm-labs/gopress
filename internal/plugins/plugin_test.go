@@ -110,7 +110,7 @@ func TestOutOfProcessGRPCPluginEndToEnd(t *testing.T) {
 	backend := newMemoryHostBackend()
 	hostSrv := plugins.NewHostServer(context.Background(), backend)
 	disp := plugins.NewDispatcher(nil, 2*time.Second, 2*time.Second)
-	mgr := plugins.NewManager(tmpPlugins, nil, disp, hostSrv)
+	mgr := plugins.NewManager(tmpPlugins, t.TempDir(), plugins.SandboxOn, nil, disp, hostSrv)
 	defer mgr.Shutdown()
 
 	manifests, err := mgr.Discover()

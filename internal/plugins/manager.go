@@ -43,6 +43,7 @@ type runningProcess struct {
 	loaded     *LoadedPlugin
 	stopCh     chan struct{}
 	crashCount int
+	tempDir    string
 }
 
 // Manager discovers, validates, spawns, supervises, hot-reloads, and shuts down
@@ -52,6 +53,8 @@ type Manager struct {
 	logger     *slog.Logger
 	dispatcher *Dispatcher
 	hostServer *HostServer
+	dataDir    string
+	sandbox    SandboxMode
 
 	// lifecycle serializes activation, deactivation, and crash respawns, so that a
 	// respawn cannot re-register a plugin that is being deactivated or replaced.
@@ -63,8 +66,12 @@ type Manager struct {
 	running map[string]*runningProcess
 }
 
+// NewManager returns a manager for the plugins in pluginsDir. Each plugin gets its own
+// directory in dataDir, where it can keep files.
 func NewManager(
 	pluginsDir string,
+	dataDir string,
+	sandbox SandboxMode,
 	logger *slog.Logger,
 	dispatcher *Dispatcher,
 	hostServer *HostServer,
@@ -80,6 +87,8 @@ func NewManager(
 		logger:     logger,
 		dispatcher: dispatcher,
 		hostServer: hostServer,
+		dataDir:    dataDir,
+		sandbox:    sandbox,
 		running:    make(map[string]*runningProcess),
 		retryAt:    make(map[string]time.Time),
 	}
@@ -206,8 +215,44 @@ func (m *Manager) start(ctx context.Context, manifest *Manifest) error {
 	return nil
 }
 
-func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCount int) (*runningProcess, error) {
-	binPath, err := manifest.ExecutablePath()
+// pluginCommand returns the command that runs a plugin, in the sandbox when possible.
+func (m *Manager) pluginCommand(manifest *Manifest, dirs pluginDirs) (*exec.Cmd, error) {
+	binary, err := manifest.ExecutablePath()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(binary)
+	if m.sandbox == SandboxOff {
+		return cmd, nil
+	}
+	if err := sandboxError(); err != nil {
+		if m.sandbox == SandboxRequired {
+			return nil, fmt.Errorf("plugin %s needs a sandbox: %w", manifest.ID, err)
+		}
+		m.logger.Warn("the plugin runs without a sandbox, so it can read the files of the server", "plugin_id", manifest.ID, "reason", err)
+		return cmd, nil
+	}
+	if binary, err = filepath.Abs(binary); err != nil {
+		return nil, err
+	}
+	pluginDir, err := filepath.Abs(manifest.Dir)
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(selfExe, sandboxArg, binary, pluginDir, dirs.data, dirs.temp), nil
+}
+
+func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCount int) (_ *runningProcess, err error) {
+	dirs, err := makePluginDirs(m.dataDir, manifest.ID)
+	if err != nil {
+		return nil, fmt.Errorf("create the directories of plugin %s: %w", manifest.ID, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dirs.temp)
+		}
+	}()
+	cmd, err := m.pluginCommand(manifest, dirs)
 	if err != nil {
 		return nil, err
 	}
@@ -218,8 +263,12 @@ func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCou
 	}
 	perms := manifest.PermissionSet()
 
-	cmd := exec.Command(binPath)
-	cmd.Env = append(pluginEnv(os.Environ()), TokenEnvVar+"="+token)
+	cmd.Env = append(pluginEnv(os.Environ()),
+		TokenEnvVar+"="+token,
+		DataDirEnvVar+"="+dirs.data,
+		"HOME="+dirs.data,
+		"TMPDIR="+dirs.temp, "TMP="+dirs.temp, "TEMP="+dirs.temp,
+	)
 
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig: Handshake,
@@ -290,6 +339,7 @@ func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCou
 		loaded:     loaded,
 		stopCh:     make(chan struct{}),
 		crashCount: crashCount,
+		tempDir:    dirs.temp,
 	}, nil
 }
 
@@ -350,6 +400,7 @@ func (m *Manager) respawn(manifest *Manifest, crashed *runningProcess, crashes i
 	if err != nil {
 		return err
 	}
+	_ = os.RemoveAll(crashed.tempDir)
 	m.mu.Lock()
 	m.running[manifest.ID] = proc
 	m.mu.Unlock()
@@ -384,6 +435,7 @@ func (m *Manager) stop(pluginID string) {
 		m.hostServer.UnregisterPlugin(pluginID)
 	}
 	proc.client.Kill()
+	_ = os.RemoveAll(proc.tempDir)
 }
 
 // IsRunning reports whether a plugin subprocess is currently active and alive.
@@ -435,7 +487,7 @@ func (m *Manager) Shutdown() {
 // network. The rest of the server's environment holds secrets, such as APP_KEY and the
 // database password.
 var sharedEnv = []string{
-	"PATH", "HOME", "USER", "LANG", "TZ", "TMPDIR", "TMP", "TEMP",
+	"PATH", "USER", "LANG", "TZ",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE",
 	"APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
