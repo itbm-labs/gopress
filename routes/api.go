@@ -1,11 +1,11 @@
 package routes
 
 import (
-	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 
 	"github.com/itbm-labs/gopress/handlers/api"
+	"github.com/itbm-labs/gopress/models"
 )
 
 func API(route *routing.Router, cfg *config.Config) {
@@ -24,25 +24,29 @@ func API(route *routing.Router, cfg *config.Config) {
 	route.Get("/search", api.SearchIndex)
 
 	// Authenticated write & management endpoints via Application Passwords (Bearer token).
-	authed := route.Middleware(auth.Via(api.AuthenticateToken))
-	authed.Post("/posts", api.PostsStore)
-	authed.Patch("/posts/{post}", api.PostsUpdate).Where("post", routing.Number)
-	authed.Delete("/posts/{post}", api.PostsDestroy).Where("post", routing.Number)
+	// Each group names the scope that the password needs.
+	posts := route.Middleware(api.Authenticate(models.ScopePostsWrite))
+	posts.Post("/posts", api.PostsStore)
+	posts.Patch("/posts/{post}", api.PostsUpdate).Where("post", routing.Number)
+	posts.Delete("/posts/{post}", api.PostsDestroy).Where("post", routing.Number)
 
-	authed.Post("/terms", api.TermsStore)
-	authed.Delete("/terms/{term}", api.TermsDestroy).Where("term", routing.Number)
+	terms := route.Middleware(api.Authenticate(models.ScopeTermsWrite))
+	terms.Post("/terms", api.TermsStore)
+	terms.Delete("/terms/{term}", api.TermsDestroy).Where("term", routing.Number)
 
-	authed.Post("/media", api.MediaStore)
-	authed.Delete("/media/{media}", api.MediaDestroy).Where("media", routing.Number)
+	media := route.Middleware(api.Authenticate(models.ScopeMediaWrite))
+	media.Post("/media", api.MediaStore)
+	media.Delete("/media/{media}", api.MediaDestroy).Where("media", routing.Number)
 
-	authed.Post("/comments", api.CommentsStore)
-	authed.Patch("/comments/{comment}", api.CommentsUpdate).Where("comment", routing.Number)
-	authed.Delete("/comments/{comment}", api.CommentsDestroy).Where("comment", routing.Number)
+	comments := route.Middleware(api.Authenticate(models.ScopeCommentsWrite))
+	comments.Post("/comments", api.CommentsStore)
+	comments.Patch("/comments/{comment}", api.CommentsUpdate).Where("comment", routing.Number)
+	comments.Delete("/comments/{comment}", api.CommentsDestroy).Where("comment", routing.Number)
 
-	authed.Get("/users/me", api.UsersMe)
-	authed.Get("/users", api.UsersIndex)
-	authed.Get("/settings", api.SettingsShow)
-	authed.Patch("/settings", api.SettingsUpdate)
+	route.Get("/users/me", api.UsersMe).Middleware(api.Authenticate(api.AnyScope))
+	route.Get("/users", api.UsersIndex).Middleware(api.Authenticate(models.ScopeUsersRead))
+	route.Get("/settings", api.SettingsShow).Middleware(api.Authenticate(models.ScopeSettingsRead))
+	route.Patch("/settings", api.SettingsUpdate).Middleware(api.Authenticate(models.ScopeSettingsWrite))
 
 	// Custom plugin HTTP delegation (/api/v1/plugins/{plugin}/{path...}).
 	route.Any("/plugins/{plugin}/{path...}", api.PluginProxy)

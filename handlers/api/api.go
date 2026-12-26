@@ -2,8 +2,6 @@ package api
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,7 +9,6 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
-	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/search"
@@ -30,43 +27,6 @@ import (
 	"github.com/itbm-labs/gopress/services"
 	"github.com/itbm-labs/gopress/workflows"
 )
-
-// AuthenticateToken is a stateless Bearer token guard authenticating WordPress-style Application Passwords.
-func AuthenticateToken(r *web.Request) (*models.User, error) {
-	token := r.BearerToken()
-	if token == "" {
-		return nil, nil
-	}
-	sum := sha256.Sum256([]byte(token))
-	hashHex := hex.EncodeToString(sum[:])
-
-	rec, err := model.Query[models.ApplicationPassword]().
-		WhereEq("token_hash", hashHex).
-		With("user").
-		First(r)
-	if err != nil {
-		return auth.Found((*models.User)(nil), err)
-	}
-	now := date.Now(r)
-	if rec.ExpiresAt != nil && rec.ExpiresAt.Before(now) {
-		return nil, nil
-	}
-	_, _ = db.Table("application_passwords").WhereEq("id", rec.ID).Update(r, db.Values{"last_used_at": now})
-	return rec.User, nil
-}
-
-// optionalBearerUser inspects an optional Bearer token on public read routes without
-// panicking when no auth middleware is attached to the route.
-func optionalBearerUser(r *web.Request) *models.User {
-	if r.BearerToken() == "" {
-		return nil
-	}
-	u, err := AuthenticateToken(r)
-	if err != nil {
-		return nil
-	}
-	return models.OnSite(r, u, multisite.Current(r).ID)
-}
 
 func Version(*web.Request) *web.Response {
 	return web.JSON(map[string]string{
@@ -110,7 +70,7 @@ func PostsIndex(r *web.Request) *web.Response {
 	// Anonymous callers read published content. Authors can also read their own posts
 	// in any other status, and editors everybody's.
 	status := models.PostStatusPublish
-	if user := optionalBearerUser(r); filters.Status != "" && user.Can(models.CapEditPosts) {
+	if user := optionalUser(r, models.ScopePostsRead); filters.Status != "" && user.Can(models.CapEditPosts) {
 		status = filters.Status
 		if status != models.PostStatusPublish && !user.Can(models.CapEditOthersPosts) {
 			q = q.WhereEq("author_id", user.ID)
@@ -158,7 +118,7 @@ func PostsShow(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if post.Status != models.PostStatusPublish {
-		user := optionalBearerUser(r)
+		user := optionalUser(r, models.ScopePostsRead)
 		if user == nil || (user.ID != post.AuthorID && !user.Can(models.CapEditOthersPosts)) {
 			return web.Abort(http.StatusNotFound)
 		}
@@ -250,6 +210,9 @@ func PostsUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	if err := authorizePostType(r, post.PostType); err != nil {
+		return web.Fail(err)
+	}
 	if err := auth.Authorize(r, models.UpdatePost(&post)); err != nil {
 		return web.Fail(err)
 	}
@@ -309,6 +272,9 @@ func PostsDestroy(r *web.Request) *web.Response {
 	}
 	post, err := model.Query[models.Post]().WhereEq("site_id", site.ID).Find(r, id)
 	if err != nil {
+		return web.Fail(err)
+	}
+	if err := authorizePostType(r, post.PostType); err != nil {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.DeletePost(&post)); err != nil {
@@ -623,6 +589,7 @@ func UsersMe(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{
 		"user":         user,
 		"capabilities": user.EffectiveCapabilities(),
+		"scopes":       currentPassword(r).Scopes,
 	})
 }
 
@@ -708,7 +675,7 @@ func PluginProxy(r *web.Request) *web.Response {
 		Locale:      site.Locale,
 		CurrentPath: r.URL.Path,
 	}
-	if u := optionalBearerUser(r); u != nil {
+	if u := optionalUser(r, models.ScopePluginsUse); u != nil {
 		reqCtx.UserId = strconv.FormatInt(u.ID, 10)
 	}
 

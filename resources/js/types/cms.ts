@@ -255,12 +255,17 @@ export interface PluginInfo {
     health?: PluginHealth | null;
 }
 
+export interface Scope {
+    name: string;
+    description: string;
+}
+
 export interface ApplicationPassword {
     id: number;
     user_id: number;
     label: string;
     token_prefix: string;
-    scopes: string[];
+    scopes: string[] | null;
     last_used_at?: string | null;
     created_at: string;
 }
