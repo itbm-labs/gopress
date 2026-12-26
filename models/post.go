@@ -20,6 +20,16 @@ const (
 	PostStatusTrash     PostStatus = "trash"
 )
 
+// EditablePostStatuses lists the statuses that people can choose for a post.
+var EditablePostStatuses = []PostStatus{
+	PostStatusDraft,
+	PostStatusPending,
+	PostStatusFuture,
+	PostStatusPublish,
+	PostStatusPrivate,
+	PostStatusTrash,
+}
+
 // BlockNode represents one node in the canonical Gutenberg-style block AST.
 type BlockNode struct {
 	InstanceID  string         `json:"instance_id"`
@@ -172,5 +182,21 @@ func DeletePost(post *Post) auth.Ability[User] {
 			return auth.Allow(user.Can(CapDeletePosts))
 		}
 		return auth.Allow(user.Can(CapDeleteOthersPosts))
+	}
+}
+
+// UpdateMedia allows people to change their own uploads, and editors to change all of them.
+func UpdateMedia(att *Post) auth.Ability[User] {
+	return mediaAbility(att, CapEditOthersPosts)
+}
+
+// DeleteMedia allows people to delete their own uploads, and editors to delete all of them.
+func DeleteMedia(att *Post) auth.Ability[User] {
+	return mediaAbility(att, CapDeleteOthersPosts)
+}
+
+func mediaAbility(att *Post, othersCapability string) auth.Ability[User] {
+	return func(_ context.Context, user *User) error {
+		return auth.Allow(user.Can(CapUploadFiles) && (user.ID == att.AuthorID || user.Can(othersCapability)))
 	}
 }

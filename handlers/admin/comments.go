@@ -9,7 +9,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/gopress/actions"
-	"github.com/itbm-labs/gopress/internal/options"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/models"
 )
 
@@ -17,7 +17,7 @@ func CommentsIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ModerateComments()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var filters struct {
 		Status string `json:"status"`
 	}
@@ -63,7 +63,7 @@ func CommentsUpdate(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ModerateComments()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("comment")
 	if err != nil {
 		return web.Fail(err)
@@ -78,11 +78,9 @@ func CommentsUpdate(r *web.Request) *web.Response {
 	}
 
 	comment.Status = form.Status
-	if err := model.Save(r, &comment); err != nil {
+	if err := actions.SaveComment(r, &comment); err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, comment.PostID)
-	_ = options.PurgePageCache(r, site.ID)
 
 	inertia.Flash(r, "toast", "Comment status updated.")
 	return web.Redirect("/admin/comments")
@@ -92,7 +90,7 @@ func CommentsDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ModerateComments()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("comment")
 	if err != nil {
 		return web.Fail(err)
@@ -101,12 +99,9 @@ func CommentsDestroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	postID := comment.PostID
-	if err := model.Delete(r, &comment); err != nil {
+	if err := actions.DeleteComment(r, &comment); err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, postID)
-	_ = options.PurgePageCache(r, site.ID)
 
 	inertia.Flash(r, "toast", "Comment deleted.")
 	return web.Redirect("/admin/comments")

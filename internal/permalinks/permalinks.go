@@ -44,8 +44,6 @@ var (
 // Slugify converts arbitrary text into a clean URL slug.
 func Slugify(input string) string {
 	s := strings.ToLower(strings.TrimSpace(input))
-	s = strings.ReplaceAll(s, "_", "-")
-	s = strings.ReplaceAll(s, " ", "-")
 	s = reNonSlug.ReplaceAllString(s, "-")
 	s = reMultiDash.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
@@ -97,9 +95,9 @@ func BuildURL(structure string, post models.Post, cptRewriteSlug string) string 
 	return out
 }
 
-// Match parses an incoming URL path and query against the site's permalink structure
-// and any registered CPT rewrite bases (map[rewriteSlug]postType).
-func Match(structure, path string, query url.Values, cptBases map[string]string) (MatchResult, bool) {
+// Match resolves an incoming URL path and query against the built-in permalink
+// structures and any registered CPT rewrite bases (map[rewriteSlug]postType).
+func Match(path string, query url.Values, cptBases map[string]string) (MatchResult, bool) {
 	if pVal := query.Get("p"); pVal != "" {
 		if id, err := strconv.ParseInt(pVal, 10, 64); err == nil && id > 0 {
 			return MatchResult{Kind: "post_id", PostID: id, PostType: "post"}, true

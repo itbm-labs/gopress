@@ -24,7 +24,7 @@ func (f *Login) Rules() validation.Rules {
 }
 
 func Create(r *web.Request) *web.Response {
-	site := multisite.MustFromContext(r)
+	site := multisite.Current(r)
 	return inertia.Render("Auth/Login", inertia.Props{
 		"registrationEnabled": site.RegistrationEnabled,
 	})

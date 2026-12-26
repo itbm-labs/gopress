@@ -1,14 +1,11 @@
 package admin
 
 import (
+	"cmp"
 	"context"
-	"net/http"
-	"time"
 
 	"go.laravel.com/auth"
-	"go.laravel.com/date"
 	"go.laravel.com/db"
-	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -19,7 +16,7 @@ import (
 	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/events"
 	"github.com/itbm-labs/gopress/internal/blocks"
-	"github.com/itbm-labs/gopress/internal/options"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
 	"github.com/itbm-labs/gopress/workflows"
@@ -32,10 +29,10 @@ type PostFilters struct {
 }
 
 func PostsIndex(r *web.Request) *web.Response {
-	if err := auth.Authorize(r, models.AccessAdmin()); err != nil {
+	if err := auth.Authorize(r, models.RequireCapability(models.CapEditPosts)); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var filters PostFilters
 	_ = r.QueryInto(&filters)
 	if filters.Type == "" {
@@ -79,7 +76,7 @@ func PostsCreate(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.CreatePost(q.Type)); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 
 	return inertia.Render("Admin/Posts/Editor", inertia.Props{
 		"post": models.Post{
@@ -111,7 +108,7 @@ type SavePostForm struct {
 	Template        string             `json:"template"`
 	CommentStatus   string             `json:"comment_status"`
 	FeaturedMediaID *int64             `json:"featured_media_id"`
-	PublishedAt     *string            `json:"published_at"`
+	PublishedAt     string             `json:"published_at"`
 	TermIDs         []int64            `json:"term_ids"`
 }
 
@@ -119,14 +116,7 @@ func (f *SavePostForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Title, rule.Required, rule.Max(255)),
 		rule.Field(&f.Slug, rule.Max(191)),
-		rule.Field(&f.Status, rule.In(
-			models.PostStatusDraft,
-			models.PostStatusPending,
-			models.PostStatusFuture,
-			models.PostStatusPublish,
-			models.PostStatusPrivate,
-			models.PostStatusTrash,
-		)),
+		rule.Field(&f.Status, rule.In(models.EditablePostStatuses...)),
 	)
 }
 
@@ -143,79 +133,32 @@ func PostsStore(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	user := models.CurrentUser(r)
-	site := activeSite(r)
-	status := form.Status
-	if status == "" {
-		status = models.PostStatusDraft
-	}
-	// Contributors cannot publish directly; downgrade publish requests to pending review.
-	if (status == models.PostStatusPublish || status == models.PostStatusFuture) && !user.Can(models.CapPublishPosts) {
-		status = models.PostStatusPending
-	}
-
-	slugSeed := form.Slug
-	if slugSeed == "" {
-		slugSeed = form.Title
-	}
-	slug, err := actions.EnsureUniqueSlug(r, site.ID, postType, slugSeed, 0)
+	post, err := actions.CreatePost(r, multisite.Current(r), models.CurrentUser(r), actions.PostInput{
+		PostType:        postType,
+		Status:          form.Status,
+		Title:           form.Title,
+		Slug:            form.Slug,
+		Excerpt:         form.Excerpt,
+		ContentBlocks:   form.ContentBlocks,
+		Meta:            form.Meta,
+		SEO:             form.SEO,
+		Template:        form.Template,
+		CommentStatus:   form.CommentStatus,
+		FeaturedMediaID: form.FeaturedMediaID,
+		PublishedAt:     form.PublishedAt,
+		TermIDs:         form.TermIDs,
+	})
 	if err != nil {
 		return web.Fail(err)
 	}
-
-	commentStatus := form.CommentStatus
-	if commentStatus == "" {
-		commentStatus = "open"
-	}
-	meta := form.Meta
-	if meta == nil {
-		meta = map[string]any{}
-	}
-
-	post := models.Post{
-		SiteID:          site.ID,
-		AuthorID:        user.ID,
-		FeaturedMediaID: form.FeaturedMediaID,
-		PostType:        postType,
-		Status:          status,
-		Slug:            slug,
-		Title:           form.Title,
-		Excerpt:         form.Excerpt,
-		ContentBlocks:   db.JSON[[]models.BlockNode]{V: form.ContentBlocks},
-		Meta:            db.JSON[map[string]any]{V: meta},
-		SEO:             db.JSON[models.PostSEO]{V: form.SEO},
-		Template:        form.Template,
-		CommentStatus:   commentStatus,
-	}
-
-	now := date.Now(r)
-	if form.PublishedAt != nil && *form.PublishedAt != "" {
-		if ts, err := parseFlexibleTime(*form.PublishedAt); err == nil {
-			post.PublishedAt = &ts
-		}
-	}
-	if post.Status == models.PostStatusPublish && post.PublishedAt == nil {
-		post.PublishedAt = &now
-	}
-	post.ContentHTML = actions.RenderPostContent(r, site, &post, user.IsAdmin())
-
-	if err := model.Create(r, &post); err != nil {
-		return web.Fail(err)
-	}
-	if len(form.TermIDs) > 0 {
-		_ = actions.SyncPostTerms(r, &post, form.TermIDs)
-	}
-	_, _ = actions.CreateRevision(r, &post, user.ID, false)
-	_ = options.PurgePageCache(r, site.ID)
-
-	triggerPostLifecycle(r, &post)
+	workflows.PostSaved(r, models.Post{}, post)
 
 	inertia.Flash(r, "toast", "Entry saved.")
 	return web.RedirectRoute("admin.posts.edit", "post", post.ID)
 }
 
 func PostsEdit(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -233,7 +176,6 @@ func PostsEdit(r *web.Request) *web.Response {
 
 	user := models.CurrentUser(r)
 	_, _ = actions.AcquirePostLock(r, &post, user, false)
-	// Reload lock user info cleanly.
 	revisions, _ := model.Query[models.PostRevision]().
 		WhereEq("post_id", post.ID).
 		With("author").
@@ -274,7 +216,7 @@ func PostsEdit(r *web.Request) *web.Response {
 }
 
 func PostsUpdate(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -293,83 +235,37 @@ func PostsUpdate(r *web.Request) *web.Response {
 	}
 
 	user := models.CurrentUser(r)
-	prevStatus := post.Status
-	oldSlug := post.Slug
-
-	newStatus := form.Status
-	if newStatus == "" {
-		newStatus = post.Status
-	}
-	if (newStatus == models.PostStatusPublish || newStatus == models.PostStatusFuture) && !user.Can(models.CapPublishPosts) {
-		newStatus = models.PostStatusPending
-	}
-
-	slugSeed := form.Slug
-	if slugSeed == "" {
-		slugSeed = form.Title
-	}
-	newSlug, err := actions.EnsureUniqueSlug(r, site.ID, post.PostType, slugSeed, post.ID)
+	before := post
+	slug, err := actions.EnsureUniqueSlug(r, site.ID, post.PostType, cmp.Or(form.Slug, form.Title), post.ID)
 	if err != nil {
+		return web.Fail(err)
+	}
+	if err := actions.SetPostStatus(r, &post, user, cmp.Or(form.Status, post.Status), form.PublishedAt); err != nil {
 		return web.Fail(err)
 	}
 
 	post.Title = form.Title
-	post.Slug = newSlug
-	actions.RecordSlugHistory(&post, oldSlug)
+	post.Slug = slug
+	actions.RecordSlugHistory(&post, before.Slug)
 	post.Excerpt = form.Excerpt
-	post.Status = newStatus
 	post.Template = form.Template
 	post.FeaturedMediaID = form.FeaturedMediaID
-	if form.CommentStatus != "" {
-		post.CommentStatus = form.CommentStatus
-	}
-	post.ContentBlocks = db.JSON[[]models.BlockNode]{V: form.ContentBlocks}
-	if form.Meta != nil {
-		if post.Meta.V == nil {
-			post.Meta.V = map[string]any{}
-		}
-		for k, v := range form.Meta {
-			post.Meta.V[k] = v
-		}
-	}
+	post.CommentStatus = cmp.Or(form.CommentStatus, post.CommentStatus)
 	post.SEO = db.JSON[models.PostSEO]{V: form.SEO}
+	actions.MergePostMeta(&post, form.Meta)
+	actions.SetPostBlocks(r, site, &post, form.ContentBlocks, user.IsAdmin())
 
-	now := date.Now(r)
-	if form.PublishedAt != nil && *form.PublishedAt != "" {
-		if ts, err := parseFlexibleTime(*form.PublishedAt); err == nil {
-			post.PublishedAt = &ts
-		}
-	}
-	if post.Status == models.PostStatusPublish && post.PublishedAt == nil {
-		post.PublishedAt = &now
-	}
-	if post.Status == models.PostStatusTrash && post.TrashedAt == nil {
-		post.TrashedAt = &now
-	} else if post.Status != models.PostStatusTrash {
-		post.TrashedAt = nil
-	}
-
-	post.ContentHTML = actions.RenderPostContent(r, site, &post, user.IsAdmin())
-
-	if err := model.Save(r, &post); err != nil {
+	if err := actions.SavePost(r, &post, user, form.TermIDs); err != nil {
 		return web.Fail(err)
 	}
-	if form.TermIDs != nil {
-		_ = actions.SyncPostTerms(r, &post, form.TermIDs)
-	}
-	_, _ = actions.CreateRevision(r, &post, user.ID, false)
-	_ = options.PurgePageCache(r, site.ID)
-
-	if prevStatus != post.Status || post.Status == models.PostStatusFuture {
-		triggerPostLifecycle(r, &post)
-	}
+	workflows.PostSaved(r, before, post)
 
 	inertia.Flash(r, "toast", "Changes saved.")
 	return web.RedirectRoute("admin.posts.edit", "post", post.ID)
 }
 
 func PostsDestroy(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -382,21 +278,15 @@ func PostsDestroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if post.Status != models.PostStatusTrash {
-		now := date.Now(r)
-		post.Status = models.PostStatusTrash
-		post.TrashedAt = &now
-		if err := model.Save(r, &post); err != nil {
-			return web.Fail(err)
-		}
-		inertia.Flash(r, "toast", "Moved to trash.")
-	} else {
-		if err := model.Delete(r, &post); err != nil {
-			return web.Fail(err)
-		}
-		inertia.Flash(r, "toast", "Permanently deleted.")
+	deleted, err := actions.TrashPost(r, &post)
+	if err != nil {
+		return web.Fail(err)
 	}
-	_ = options.PurgePageCache(r, site.ID)
+	if deleted {
+		inertia.Flash(r, "toast", "Permanently deleted.")
+	} else {
+		inertia.Flash(r, "toast", "Moved to trash.")
+	}
 	return web.Redirect("/admin/posts?type=" + post.PostType)
 }
 
@@ -407,7 +297,7 @@ type AutosaveForm struct {
 }
 
 func PostsAutosave(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -424,14 +314,13 @@ func PostsAutosave(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	user := models.CurrentUser(r)
 	snapshot := post
-	if form.Title != "" {
-		snapshot.Title = form.Title
-	}
+	snapshot.Title = cmp.Or(form.Title, post.Title)
 	snapshot.Excerpt = form.Excerpt
-	snapshot.ContentBlocks = db.JSON[[]models.BlockNode]{V: form.ContentBlocks}
+	actions.SetPostBlocks(r, site, &snapshot, form.ContentBlocks, user.IsAdmin())
 
-	rev, err := actions.CreateRevision(r, &snapshot, models.CurrentUser(r).ID, true)
+	rev, err := actions.CreateRevision(r, &snapshot, user.ID, true)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -444,7 +333,7 @@ type LockForm struct {
 }
 
 func PostsLock(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -460,7 +349,7 @@ func PostsLock(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 
 	if form.Release {
-		if err := actions.ReleasePostLock(r, &post, user.ID, user.IsAdmin()); err != nil {
+		if err := actions.ReleasePostLock(r, &post, user.ID); err != nil {
 			return web.Fail(err)
 		}
 		return web.NoContent()
@@ -474,7 +363,7 @@ func PostsLock(r *web.Request) *web.Response {
 }
 
 func PostsRestoreRevision(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -490,7 +379,7 @@ func PostsRestoreRevision(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.UpdatePost(&post)); err != nil {
 		return web.Fail(err)
 	}
-	rev, err := model.Query[models.PostRevision]().WhereEq("post_id", post.ID).Find(r, revID)
+	rev, err := model.Query[models.PostRevision]().WhereEq("post_id", post.ID).With("author").Find(r, revID)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -498,13 +387,11 @@ func PostsRestoreRevision(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 	post.Title = rev.Title
 	post.Excerpt = rev.Excerpt
-	post.ContentBlocks = rev.ContentBlocks
-	post.ContentHTML = actions.RenderPostContent(r, site, &post, user.IsAdmin())
-	if err := model.Save(r, &post); err != nil {
+	trusted := user.IsAdmin() && rev.Author.IsAdmin()
+	actions.SetPostBlocks(r, site, &post, rev.ContentBlocks.V, trusted)
+	if err := actions.SavePost(r, &post, user, nil); err != nil {
 		return web.Fail(err)
 	}
-	_, _ = actions.CreateRevision(r, &post, user.ID, false)
-	_ = options.PurgePageCache(r, site.ID)
 
 	inertia.Flash(r, "toast", "Revision restored.")
 	return web.RedirectRoute("admin.posts.edit", "post", post.ID)
@@ -516,7 +403,7 @@ type ApprovalForm struct {
 }
 
 func PostsReviewDecision(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -548,39 +435,14 @@ func PostsReviewDecision(r *web.Request) *web.Response {
 				return web.Fail(err)
 			}
 		} else {
-			post.Status = models.PostStatusDraft
-			_ = model.Save(r, &post)
+			if err := model.Update(r, &post, db.Values{"status": models.PostStatusDraft}); err != nil {
+				return web.Fail(err)
+			}
 		}
 	}
 
 	inertia.Flash(r, "toast", "Editorial review recorded.")
 	return web.RedirectRoute("admin.posts.edit", "post", post.ID)
-}
-
-func triggerPostLifecycle(r *web.Request, post *models.Post) {
-	switch post.Status {
-	case models.PostStatusPublish:
-		_ = event.Dispatch(r, events.PostPublished{
-			SiteID:   post.SiteID,
-			PostID:   post.ID,
-			PostType: post.PostType,
-			Slug:     post.Slug,
-			Title:    post.Title,
-		})
-	case models.PostStatusFuture:
-		if post.PublishedAt != nil {
-			_, _ = workflow.Start(r, workflows.PublishScheduledPost{
-				SiteID:    post.SiteID,
-				PostID:    post.ID,
-				PublishAt: *post.PublishedAt,
-			})
-		}
-	case models.PostStatusPending:
-		_, _ = workflow.Start(r, workflows.EditorialApproval{
-			SiteID: post.SiteID,
-			PostID: post.ID,
-		})
-	}
 }
 
 func registeredPostTypes(ctx context.Context) []map[string]any {
@@ -631,13 +493,4 @@ func loadSiteMedia(ctx context.Context, siteID int64) []models.Post {
 		Limit(40).
 		Get(ctx)
 	return list
-}
-
-func parseFlexibleTime(raw string) (time.Time, error) {
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04:05"} {
-		if ts, err := time.Parse(layout, raw); err == nil {
-			return ts.UTC(), nil
-		}
-	}
-	return time.Time{}, http.ErrAbortHandler
 }

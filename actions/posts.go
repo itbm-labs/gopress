@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -99,6 +100,9 @@ func HydratePostHTML(ctx context.Context, site models.Site, post models.Post, us
 	filtered := disp.ApplyFilterChain(ctx, reqCtx, "post.content.render", []byte(htmlOut))
 	return string(filtered), cssURLs, jsURLs
 }
+
+// PostLockTTL is how long an edit lock protects a post after its owner last renewed it.
+const PostLockTTL = 15 * time.Minute
 
 // EnsureUniqueSlug computes a non-colliding slug within (site_id, post_type).
 func EnsureUniqueSlug(ctx context.Context, siteID int64, postType, desired string, ignoreID int64) (string, error) {
@@ -219,38 +223,30 @@ func PublishPostByID(ctx context.Context, siteID, postID int64) error {
 // AcquirePostLock sets or takes over a collaborative edit lock and broadcasts PostLockUpdated via Reverb.
 func AcquirePostLock(ctx context.Context, post *models.Post, user *models.User, force bool) (bool, error) {
 	now := date.Now(ctx)
-	if !force && post.LockedBy != nil && *post.LockedBy != user.ID && post.LockedAt != nil && now.Sub(*post.LockedAt) < 15*60*1e9 {
+	if !force && post.LockedBy != nil && *post.LockedBy != user.ID && post.LockedAt != nil && now.Sub(*post.LockedAt) < PostLockTTL {
 		return false, nil
 	}
 
-	uid := user.ID
-	post.LockedBy = &uid
-	post.LockedAt = &now
-	if err := model.Save(ctx, post); err != nil {
+	if err := model.Update(ctx, post, db.Values{"locked_by": user.ID, "locked_at": now}); err != nil {
 		return false, err
 	}
 
 	_ = event.Dispatch(ctx, events.PostLockUpdated{
 		SiteID:     post.SiteID,
 		PostID:     post.ID,
-		LockedBy:   &uid,
+		LockedBy:   post.LockedBy,
 		LockedName: user.Name,
-		LockedAt:   &now,
+		LockedAt:   post.LockedAt,
 	})
 	return true, nil
 }
 
-// ReleasePostLock clears an editorial lock held by userID (or any user if force is true).
-func ReleasePostLock(ctx context.Context, post *models.Post, userID int64, force bool) error {
-	if post.LockedBy == nil {
+// ReleasePostLock clears the edit lock if userID holds it.
+func ReleasePostLock(ctx context.Context, post *models.Post, userID int64) error {
+	if post.LockedBy == nil || *post.LockedBy != userID {
 		return nil
 	}
-	if !force && *post.LockedBy != userID {
-		return nil
-	}
-	post.LockedBy = nil
-	post.LockedAt = nil
-	if err := model.Save(ctx, post); err != nil {
+	if err := model.Update(ctx, post, db.Values{"locked_by": nil, "locked_at": nil}); err != nil {
 		return err
 	}
 	_ = event.Dispatch(ctx, events.PostLockUpdated{
@@ -261,13 +257,20 @@ func ReleasePostLock(ctx context.Context, post *models.Post, userID int64, force
 }
 
 // SyncPostTerms updates a post's terms and refreshes affected term counts.
+// It ignores terms that belong to other sites.
 func SyncPostTerms(ctx context.Context, post *models.Post, termIDs []int64) error {
+	termIDs, err := model.Query[models.Term]().
+		WhereEq("site_id", post.SiteID).
+		WhereIn("id", termIDs).
+		Pluck[int64](ctx, "id")
+	if err != nil {
+		return err
+	}
 	changes, err := model.Sync(ctx, post, "terms", termIDs)
 	if err != nil {
 		return err
 	}
-	affected := append(append([]int64(nil), changes.Attached...), changes.Detached...)
-	for _, tid := range affected {
+	for _, tid := range slices.Concat(changes.Attached, changes.Detached) {
 		count, err := db.Table("term_relationships").WhereEq("term_id", tid).Count(ctx)
 		if err == nil {
 			_, _ = db.Table("terms").WhereEq("id", tid).Update(ctx, db.Values{"count": count})

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"go.laravel.com/cache"
@@ -136,10 +135,12 @@ func pageVersionKey(siteID int64) string {
 	return multisite.CacheKey(siteID, "pagecache:version")
 }
 
+// pageVersion returns the site's page cache generation. A site that has never been
+// purged is at generation 0, so that the first purge (which stores 1) takes effect.
 func pageVersion(ctx context.Context, siteID int64) int64 {
 	v, ok, err := cache.Get[int64](ctx, pageVersionKey(siteID))
 	if err != nil || !ok {
-		return 1
+		return 0
 	}
 	return v
 }
@@ -172,21 +173,4 @@ func PutCachedPage(ctx context.Context, siteID int64, reqURI string, entry PageC
 func PurgePageCache(ctx context.Context, siteID int64) error {
 	_, err := cache.IncrementOrAdd(ctx, pageVersionKey(siteID), 1, 30*24*time.Hour)
 	return err
-}
-
-// IntValue converts an arbitrary option value to an int with fallback.
-func IntValue(val any, fallback int) int {
-	switch v := val.(type) {
-	case int:
-		return v
-	case int64:
-		return int(v)
-	case float64:
-		return int(v)
-	case string:
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return fallback
 }

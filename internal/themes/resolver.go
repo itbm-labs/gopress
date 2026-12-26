@@ -45,10 +45,6 @@ func FrontPageCandidates() []string {
 	return []string{"front-page.html", "home.html", "index.html"}
 }
 
-func HomeCandidates() []string {
-	return []string{"home.html", "index.html"}
-}
-
 func TaxonomyCandidates(taxSlug, termSlug string) []string {
 	var c []string
 	if taxSlug == "category" {
@@ -83,15 +79,6 @@ func AuthorCandidates(username string) []string {
 
 func DateArchiveCandidates() []string {
 	return []string{"date.html", "archive.html", "index.html"}
-}
-
-func PostTypeArchiveCandidates(postType string) []string {
-	var c []string
-	if postType != "" {
-		c = append(c, fmt.Sprintf("archive-%s.html", postType))
-	}
-	c = append(c, "archive.html", "index.html")
-	return c
 }
 
 func SearchCandidates() []string {

@@ -3,6 +3,7 @@ package multisite
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -27,10 +28,19 @@ func FromContext(ctx context.Context) (models.Site, bool) {
 	return site, ok
 }
 
-// MustFromContext returns the active site or a zero value if none is attached.
-func MustFromContext(ctx context.Context) models.Site {
-	site, _ := FromContext(ctx)
+// Current returns the site attached to ctx, or the primary site when the request
+// did not pass through [ResolveMiddleware]. It returns a zero Site when no site exists.
+func Current(ctx context.Context) models.Site {
+	if site, ok := FromContext(ctx); ok && site.ID > 0 {
+		return site
+	}
+	site, _ := Primary(ctx)
 	return site
+}
+
+// Primary loads the primary site, or the oldest site when none is marked as primary.
+func Primary(ctx context.Context) (models.Site, error) {
+	return model.Query[models.Site]().OrderByDesc("is_primary").OrderBy("id").First(ctx)
 }
 
 // MediaPrefix returns the object storage prefix isolated to a site.
@@ -57,7 +67,7 @@ func (ResolveMiddleware) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 	if site.IsArchived && !strings.HasPrefix(r.URL.Path, "/network") && !strings.HasPrefix(r.URL.Path, "/login") {
 		return web.HTML("<h1>Site Archived</h1><p>This site is currently archived by the network administrator.</p>").
-			WithStatus(503)
+			WithStatus(http.StatusServiceUnavailable)
 	}
 
 	ctx := WithSite(r.Context(), site)

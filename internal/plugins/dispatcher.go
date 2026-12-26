@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -141,11 +142,7 @@ func (d *Dispatcher) Register(p *LoadedPlugin) {
 	}
 	for _, pt := range p.Manifest.PostTypes {
 		d.postTypes[pt.Slug] = pt
-		rw := pt.RewriteSlug
-		if rw == "" {
-			rw = pt.Slug
-		}
-		d.rewriteToCPT[rw] = pt.Slug
+		d.rewriteToCPT[pt.rewriteBase()] = pt.Slug
 	}
 }
 
@@ -157,6 +154,12 @@ func (d *Dispatcher) Unregister(pluginID string) {
 }
 
 func (d *Dispatcher) unregisterLocked(pluginID string) {
+	if p, ok := d.plugins[pluginID]; ok && p.Manifest != nil {
+		for _, pt := range p.Manifest.PostTypes {
+			delete(d.postTypes, pt.Slug)
+			maps.DeleteFunc(d.rewriteToCPT, func(_, postType string) bool { return postType == pt.Slug })
+		}
+	}
 	delete(d.plugins, pluginID)
 	for blk, owner := range d.blockOwners {
 		if owner.ID == pluginID {
@@ -204,11 +207,18 @@ func (d *Dispatcher) PostTypes() []PostTypeDef {
 func (d *Dispatcher) CPTRewriteBases() map[string]string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make(map[string]string, len(d.rewriteToCPT))
-	for k, v := range d.rewriteToCPT {
-		out[k] = v
+	return maps.Clone(d.rewriteToCPT)
+}
+
+// RewriteSlug returns the URL base registered for a Custom Post Type, or "" when it has none.
+func (d *Dispatcher) RewriteSlug(postType string) string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	pt, ok := d.postTypes[postType]
+	if !ok {
+		return ""
 	}
-	return out
+	return pt.rewriteBase()
 }
 
 // RegisteredBlocks returns map[blockType]pluginID for the Block Editor catalog.
@@ -266,8 +276,6 @@ func (d *Dispatcher) RenderPageBlocks(
 
 	for pluginID, batch := range batches {
 		plugin := owners[pluginID]
-		batchCopy := batch
-
 		g.Go(func() error {
 			callCtx, cancel := context.WithTimeout(ctx, d.blockTimeout)
 			defer cancel()
@@ -275,18 +283,18 @@ func (d *Dispatcher) RenderPageBlocks(
 			start := time.Now()
 			resp, err := plugin.Client.RenderBlocks(callCtx, &pb.RenderBlocksRequest{
 				Context: reqCtx,
-				Blocks:  batchCopy,
+				Blocks:  batch,
 			})
 			plugin.recordRPC(time.Since(start), err)
 
 			if err != nil {
 				d.logger.Error("plugin block render failed",
 					"plugin_id", plugin.ID,
-					"block_count", len(batchCopy),
+					"block_count", len(batch),
 					"err", err,
 				)
 				mu.Lock()
-				for _, b := range batchCopy {
+				for _, b := range batch {
 					results[b.InstanceId] = &pb.RenderedBlock{
 						Html: fmt.Sprintf("<!-- block %s unavailable -->", b.BlockType),
 					}
@@ -296,9 +304,7 @@ func (d *Dispatcher) RenderPageBlocks(
 			}
 
 			mu.Lock()
-			for id, rendered := range resp.GetResults() {
-				results[id] = rendered
-			}
+			maps.Copy(results, resp.GetResults())
 			mu.Unlock()
 			return nil
 		})

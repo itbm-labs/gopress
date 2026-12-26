@@ -2,20 +2,18 @@ package workflows
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/model"
-	"go.laravel.com/queue"
 	"go.laravel.com/workflow"
 
 	"github.com/itbm-labs/gopress/actions"
-	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/models"
 )
 
 // PublishScheduledPost sleeps durably across server restarts until PublishAt,
-// atomically publishes the post, flushes caches, and fans out plugin/webhook events.
+// then publishes the post. The PostPublished event informs plugins and webhooks.
 type PublishScheduledPost struct {
 	SiteID    int64     `json:"site_id"`
 	PostID    int64     `json:"post_id"`
@@ -31,37 +29,18 @@ func (w PublishScheduledPost) Handle(run *workflow.Run) error {
 		return err
 	}
 
-	published, err := run.Step("publish-post", func(ctx context.Context) (bool, error) {
+	return run.Do("publish-post", func(ctx context.Context) error {
 		post, err := model.Query[models.Post]().
 			WhereEq("site_id", w.SiteID).
 			Find(ctx, w.PostID)
 		if err != nil {
-			return false, err
+			return err
 		}
-		// Skip if an editor reverted the post back to draft or trashed it while sleeping.
-		if post.Status != models.PostStatusFuture {
-			return false, nil
+		// Skip a post that is no longer scheduled. Skip a post that was moved to a later
+		// date too, because that change started its own workflow.
+		if post.Status != models.PostStatusFuture || post.PublishedAt == nil || post.PublishedAt.After(date.Now(ctx)) {
+			return nil
 		}
-		if err := actions.PublishPostByID(ctx, w.SiteID, w.PostID); err != nil {
-			return false, err
-		}
-		return true, nil
-	})
-	if err != nil || !published {
-		return err
-	}
-
-	return run.Do("dispatch-plugin-events", func(ctx context.Context) error {
-		payload, _ := json.Marshal(map[string]any{
-			"site_id": w.SiteID,
-			"post_id": w.PostID,
-			"source":  "scheduled_workflow",
-		})
-		_, err := queue.Dispatch(ctx, jobs.DispatchPluginEvent{
-			SiteID:      w.SiteID,
-			EventName:   "post.published",
-			PayloadJSON: payload,
-		})
-		return err
+		return actions.PublishPostByID(ctx, w.SiteID, w.PostID)
 	})
 }

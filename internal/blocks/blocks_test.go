@@ -58,6 +58,37 @@ func TestRenderCoreAndDynamicBlocks(t *testing.T) {
 	}
 }
 
+func TestHydrateNestedDynamicBlocks(t *testing.T) {
+	nodes := []models.BlockNode{{
+		InstanceID: "outer", BlockType: "acme/box",
+		InnerBlocks: []models.BlockNode{{InstanceID: "inner", BlockType: "acme/price"}},
+	}}
+	res := Render(nodes, RenderOptions{})
+	html := HydrateDynamic(res.HTML, res.DynamicBlocks, map[string]string{
+		"outer": "<div>" + res.DynamicBlocks[1].InnerHTML + "</div>",
+		"inner": "<b>£5</b>",
+	})
+	if html != "<div><b>£5</b></div>" {
+		t.Fatalf("hydrated = %s", html)
+	}
+}
+
+func TestSanitizeRawBlocksKeepsShortcodeAttributes(t *testing.T) {
+	in := []models.BlockNode{{BlockType: "core/shortcode", Attributes: map[string]any{
+		"content": `[callout type="warning"]hi[/callout]<a href="/x" title="&quot; onclick=&quot;evil()">x</a><script>evil()</script>`,
+	}}}
+	out := attrString(SanitizeRawBlocks(in)[0].Attributes, "content")
+	if !strings.HasPrefix(out, `[callout type="warning"]hi[/callout]`) {
+		t.Errorf("shortcode was damaged: %s", out)
+	}
+	if strings.Contains(out, "<script") || strings.Contains(out, `" onclick="`) {
+		t.Errorf("unsafe markup survived: %s", out)
+	}
+	if !strings.Contains(attrString(in[0].Attributes, "content"), "<script") {
+		t.Error("the input was modified")
+	}
+}
+
 func TestSanitizeCommentHTML(t *testing.T) {
 	dirty := `<p>Great post! <a href="https://example.com">Link</a><img src=x onerror=alert(1)><script>evil()</script></p>`
 	clean := SanitizeCommentHTML(dirty)

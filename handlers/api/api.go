@@ -1,12 +1,11 @@
 package api
 
 import (
-	"context"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -14,34 +13,22 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
-	"go.laravel.com/event"
 	"go.laravel.com/model"
-	"go.laravel.com/queue"
 	"go.laravel.com/search"
-	"go.laravel.com/storage"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/gopress/actions"
-	"github.com/itbm-labs/gopress/events"
 	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
 	"github.com/itbm-labs/gopress/internal/blocks"
+	"github.com/itbm-labs/gopress/internal/media"
 	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/options"
-	"github.com/itbm-labs/gopress/internal/permalinks"
-	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
+	"github.com/itbm-labs/gopress/workflows"
 )
-
-func activeSite(ctx context.Context) models.Site {
-	if s, ok := multisite.FromContext(ctx); ok && s.ID > 0 {
-		return s
-	}
-	s, _ := model.Query[models.Site]().OrderByDesc("is_primary").OrderBy("id").First(ctx)
-	return s
-}
 
 // AuthenticateToken is a stateless Bearer token guard authenticating WordPress-style Application Passwords.
 func AuthenticateToken(r *web.Request) (*models.User, error) {
@@ -89,7 +76,7 @@ func Version(*web.Request) *web.Response {
 }
 
 func SiteInfo(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	themeMeta, _ := services.From(r).Themes.LoadTheme(site.ActiveTheme)
 	return web.JSON(map[string]any{
 		"site":  site,
@@ -98,12 +85,12 @@ func SiteInfo(r *web.Request) *web.Response {
 }
 
 func PostsIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var filters struct {
-		Type     string `json:"type"`
-		Status   string `json:"status"`
-		PerPage  int    `json:"per_page"`
-		AuthorID int64  `json:"author_id"`
+		Type     string            `json:"type"`
+		Status   models.PostStatus `json:"status"`
+		PerPage  int               `json:"per_page"`
+		AuthorID int64             `json:"author_id"`
 	}
 	_ = r.QueryInto(&filters)
 	if filters.Type == "" {
@@ -119,13 +106,16 @@ func PostsIndex(r *web.Request) *web.Response {
 		WhereEq("post_type", filters.Type).
 		With("author", "terms", "featured_media")
 
-	// Unauthenticated callers can only read published content.
-	user := optionalBearerUser(r)
-	if user != nil && user.Can(models.CapEditPosts) && filters.Status != "" {
-		q = q.WhereEq("status", filters.Status)
-	} else {
-		q = q.WhereEq("status", models.PostStatusPublish)
+	// Anonymous callers read published content. Authors can also read their own posts
+	// in any other status, and editors everybody's.
+	status := models.PostStatusPublish
+	if user := optionalBearerUser(r); filters.Status != "" && user.Can(models.CapEditPosts) {
+		status = filters.Status
+		if status != models.PostStatusPublish && !user.Can(models.CapEditOthersPosts) {
+			q = q.WhereEq("author_id", user.ID)
+		}
 	}
+	q = q.WhereEq("status", status)
 	if filters.AuthorID > 0 {
 		q = q.WhereEq("author_id", filters.AuthorID)
 	}
@@ -134,11 +124,11 @@ func PostsIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.JSON(posts)
+	return web.JSON(posts.Map(viewPost))
 }
 
 func PagesIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	pages, err := model.Query[models.Post]().
 		WhereEq("site_id", site.ID).
 		WhereEq("post_type", "page").
@@ -150,11 +140,11 @@ func PagesIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.JSON(pages)
+	return web.JSON(pages.Map(viewPost))
 }
 
 func PostsShow(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -172,7 +162,7 @@ func PostsShow(r *web.Request) *web.Response {
 			return web.Abort(http.StatusNotFound)
 		}
 	}
-	return web.JSON(post)
+	return web.JSON(viewPost(post))
 }
 
 type StorePostInput struct {
@@ -184,6 +174,7 @@ type StorePostInput struct {
 	ContentBlocks []models.BlockNode `json:"content_blocks"`
 	Meta          map[string]any     `json:"meta"`
 	SEO           models.PostSEO     `json:"seo"`
+	PublishedAt   string             `json:"published_at"`
 	TermIDs       []int64            `json:"term_ids"`
 }
 
@@ -191,6 +182,7 @@ func (f *StorePostInput) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Title, rule.Required, rule.Max(255)),
 		rule.Field(&f.Slug, rule.Max(191)),
+		rule.Field(&f.Status, rule.In(models.EditablePostStatuses...)),
 	)
 }
 
@@ -206,67 +198,22 @@ func PostsStore(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.CreatePost(postType)); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
-	user := models.CurrentUser(r)
-
-	status := form.Status
-	if status == "" {
-		status = models.PostStatusDraft
-	}
-	if status == models.PostStatusPublish && !user.Can(models.CapPublishPosts) {
-		status = models.PostStatusPending
-	}
-
-	slugSeed := form.Slug
-	if slugSeed == "" {
-		slugSeed = form.Title
-	}
-	slug, err := actions.EnsureUniqueSlug(r, site.ID, postType, slugSeed, 0)
+	post, err := actions.CreatePost(r, multisite.Current(r), models.CurrentUser(r), actions.PostInput{
+		PostType:      postType,
+		Status:        form.Status,
+		Title:         form.Title,
+		Slug:          form.Slug,
+		Excerpt:       form.Excerpt,
+		ContentBlocks: form.ContentBlocks,
+		Meta:          form.Meta,
+		SEO:           form.SEO,
+		PublishedAt:   form.PublishedAt,
+		TermIDs:       form.TermIDs,
+	})
 	if err != nil {
 		return web.Fail(err)
 	}
-	meta := form.Meta
-	if meta == nil {
-		meta = map[string]any{}
-	}
-
-	post := models.Post{
-		SiteID:        site.ID,
-		AuthorID:      user.ID,
-		PostType:      postType,
-		Status:        status,
-		Slug:          slug,
-		Title:         form.Title,
-		Excerpt:       form.Excerpt,
-		ContentBlocks: db.JSON[[]models.BlockNode]{V: form.ContentBlocks},
-		Meta:          db.JSON[map[string]any]{V: meta},
-		SEO:           db.JSON[models.PostSEO]{V: form.SEO},
-		CommentStatus: "open",
-	}
-	if post.Status == models.PostStatusPublish {
-		now := date.Now(r)
-		post.PublishedAt = &now
-	}
-	post.ContentHTML = actions.RenderPostContent(r, site, &post, user.IsAdmin())
-
-	if err := model.Create(r, &post); err != nil {
-		return web.Fail(err)
-	}
-	if len(form.TermIDs) > 0 {
-		_ = actions.SyncPostTerms(r, &post, form.TermIDs)
-	}
-	_, _ = actions.CreateRevision(r, &post, user.ID, false)
-	_ = options.PurgePageCache(r, site.ID)
-
-	if post.Status == models.PostStatusPublish {
-		_ = event.Dispatch(r, events.PostPublished{
-			SiteID:   site.ID,
-			PostID:   post.ID,
-			PostType: post.PostType,
-			Slug:     post.Slug,
-			Title:    post.Title,
-		})
-	}
+	workflows.PostSaved(r, models.Post{}, post)
 	return web.Created(post)
 }
 
@@ -280,6 +227,7 @@ type PatchPostInput struct {
 	ContentBlocks validation.Sometimes[[]models.BlockNode] `json:"content_blocks"`
 	Meta          validation.Sometimes[map[string]any]     `json:"meta"`
 	SEO           validation.Sometimes[models.PostSEO]     `json:"seo"`
+	PublishedAt   validation.Sometimes[string]             `json:"published_at"`
 	TermIDs       validation.Sometimes[[]int64]            `json:"term_ids"`
 }
 
@@ -287,19 +235,12 @@ func (f *PatchPostInput) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Title, rule.Required, rule.Max(255)),
 		rule.Field(&f.Slug, rule.Max(191)),
-		rule.Field(&f.Status, rule.In(
-			models.PostStatusDraft,
-			models.PostStatusPending,
-			models.PostStatusFuture,
-			models.PostStatusPublish,
-			models.PostStatusPrivate,
-			models.PostStatusTrash,
-		)),
+		rule.Field(&f.Status, rule.In(models.EditablePostStatuses...)),
 	)
 }
 
 func PostsUpdate(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -317,61 +258,50 @@ func PostsUpdate(r *web.Request) *web.Response {
 	}
 
 	user := models.CurrentUser(r)
+	before := post
 	if v, ok := form.Title.Get(); ok {
 		post.Title = v
 	}
 	if v, ok := form.Slug.Get(); ok && v != "" {
-		oldSlug := post.Slug
 		unique, err := actions.EnsureUniqueSlug(r, site.ID, post.PostType, v, post.ID)
 		if err != nil {
 			return web.Fail(err)
 		}
 		post.Slug = unique
-		actions.RecordSlugHistory(&post, oldSlug)
+		actions.RecordSlugHistory(&post, before.Slug)
 	}
 	if v, ok := form.Excerpt.Get(); ok {
 		post.Excerpt = v
 	}
-	if v, ok := form.Status.Get(); ok {
-		if v == models.PostStatusPublish && !user.Can(models.CapPublishPosts) {
-			v = models.PostStatusPending
-		}
-		post.Status = v
-		if v == models.PostStatusPublish && post.PublishedAt == nil {
-			now := date.Now(r)
-			post.PublishedAt = &now
+	status, hasStatus := form.Status.Get()
+	publishedAt, hasDate := form.PublishedAt.Get()
+	if hasStatus || hasDate {
+		if err := actions.SetPostStatus(r, &post, user, cmp.Or(status, post.Status), publishedAt); err != nil {
+			return web.Fail(err)
 		}
 	}
 	if v, ok := form.ContentBlocks.Get(); ok {
-		post.ContentBlocks = db.JSON[[]models.BlockNode]{V: v}
-		post.ContentHTML = actions.RenderPostContent(r, site, &post, user.IsAdmin())
+		actions.SetPostBlocks(r, site, &post, v, user.IsAdmin())
 	}
 	if v, ok := form.Meta.Get(); ok {
-		if post.Meta.V == nil {
-			post.Meta.V = map[string]any{}
-		}
-		for k, val := range v {
-			post.Meta.V[k] = val
-		}
+		actions.MergePostMeta(&post, v)
 	}
 	if v, ok := form.SEO.Get(); ok {
 		post.SEO = db.JSON[models.PostSEO]{V: v}
 	}
 
-	if err := model.Save(r, &post); err != nil {
+	termIDs, _ := form.TermIDs.Get()
+	if err := actions.SavePost(r, &post, user, termIDs); err != nil {
 		return web.Fail(err)
 	}
-	if ids, ok := form.TermIDs.Get(); ok {
-		_ = actions.SyncPostTerms(r, &post, ids)
-	}
-	_, _ = actions.CreateRevision(r, &post, user.ID, false)
-	_ = options.PurgePageCache(r, site.ID)
+	workflows.PostSaved(r, before, post)
 
 	return web.JSON(post)
 }
 
+// PostsDestroy moves a post to the trash, or deletes it when it is already there.
 func PostsDestroy(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
@@ -383,10 +313,9 @@ func PostsDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.DeletePost(&post)); err != nil {
 		return web.Fail(err)
 	}
-	if err := model.Delete(r, &post); err != nil {
+	if _, err := actions.TrashPost(r, &post); err != nil {
 		return web.Fail(err)
 	}
-	_ = options.PurgePageCache(r, site.ID)
 	return web.NoContent()
 }
 
@@ -409,7 +338,7 @@ func TypesIndex(r *web.Request) *web.Response {
 }
 
 func TaxonomiesIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	rows, err := model.Query[models.Taxonomy]().WhereEq("site_id", site.ID).OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
@@ -418,7 +347,7 @@ func TaxonomiesIndex(r *web.Request) *web.Response {
 }
 
 func TermsIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var filters struct {
 		Taxonomy string `json:"taxonomy"`
 	}
@@ -446,8 +375,9 @@ type StoreTermInput struct {
 
 func (f *StoreTermInput) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.TaxonomyID, rule.Required, model.Exists[models.Taxonomy]()),
+		rule.Field(&f.TaxonomyID, rule.Required),
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
+		rule.Field(&f.Slug, rule.Max(120)),
 	)
 }
 
@@ -459,20 +389,13 @@ func TermsStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
-	slug := form.Slug
-	if slug == "" {
-		slug = permalinks.Slugify(form.Name)
-	}
-	term := models.Term{
-		SiteID:      site.ID,
+	term, err := actions.CreateTerm(r, multisite.Current(r), actions.TermInput{
 		TaxonomyID:  form.TaxonomyID,
 		Name:        form.Name,
-		Slug:        slug,
+		Slug:        form.Slug,
 		Description: form.Description,
-		Meta:        db.JSON[map[string]any]{V: map[string]any{}},
-	}
-	if err := model.Create(r, &term); err != nil {
+	})
+	if err != nil {
 		return web.Fail(err)
 	}
 	return web.Created(term)
@@ -482,7 +405,7 @@ func TermsDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageTaxonomies()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("term")
 	if err != nil {
 		return web.Fail(err)
@@ -494,11 +417,12 @@ func TermsDestroy(r *web.Request) *web.Response {
 	if err := model.Delete(r, &term); err != nil {
 		return web.Fail(err)
 	}
+	_ = options.PurgePageCache(r, site.ID)
 	return web.NoContent()
 }
 
 func MediaIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	rows, err := model.Query[models.Post]().
 		WhereEq("site_id", site.ID).
 		WhereEq("post_type", "attachment").
@@ -510,69 +434,23 @@ func MediaIndex(r *web.Request) *web.Response {
 	return web.JSON(rows)
 }
 
-type MediaUploadInput struct {
-	File    *web.Upload `json:"file"`
-	Title   string      `json:"title"`
-	AltText string      `json:"alt_text"`
-}
-
-func (f *MediaUploadInput) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.File, rule.Required, rule.Max(20480)),
-	)
-}
-
 func MediaStore(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.RequireCapability(models.CapUploadFiles)); err != nil {
 		return web.Fail(err)
 	}
-	form, err := r.Validate[MediaUploadInput]()
+	form, err := r.Validate[media.UploadForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
-	disk := storage.Use("public")
-	storedPath, err := form.File.Store(r, disk, multisite.MediaPrefix(site.ID))
+	att, err := media.Store(r, multisite.Current(r), models.CurrentUser(r), form)
 	if err != nil {
 		return web.Fail(err)
 	}
-	urlStr, _ := disk.URL(r, storedPath)
-	title := form.Title
-	if title == "" {
-		title = strings.TrimSuffix(form.File.Name, filepath.Ext(form.File.Name))
-	}
-	slug, _ := actions.EnsureUniqueSlug(r, site.ID, "attachment", title, 0)
-	att := models.Post{
-		SiteID:        site.ID,
-		AuthorID:      models.CurrentUser(r).ID,
-		PostType:      "attachment",
-		Status:        models.PostStatusPublish,
-		Slug:          slug,
-		Title:         title,
-		MimeType:      form.File.ContentType(),
-		ContentBlocks: db.JSON[[]models.BlockNode]{V: []models.BlockNode{}},
-		Meta: db.JSON[map[string]any]{V: map[string]any{
-			"disk":       "public",
-			"path":       storedPath,
-			"url":        urlStr,
-			"size_bytes": form.File.Size,
-			"alt_text":   form.AltText,
-		}},
-		SEO:           db.JSON[models.PostSEO]{V: models.PostSEO{}},
-		CommentStatus: "closed",
-	}
-	if err := model.Create(r, &att); err != nil {
-		return web.Fail(err)
-	}
-	_, _ = queue.Dispatch(r, jobs.ProcessMediaAttachment{Attachment: att})
 	return web.Created(att)
 }
 
 func MediaDestroy(r *web.Request) *web.Response {
-	if err := auth.Authorize(r, models.RequireCapability(models.CapUploadFiles)); err != nil {
-		return web.Fail(err)
-	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("media")
 	if err != nil {
 		return web.Fail(err)
@@ -581,17 +459,17 @@ func MediaDestroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if p := att.MetaString("path"); p != "" {
-		_ = storage.Use("public").Delete(r, p)
+	if err := auth.Authorize(r, models.DeleteMedia(&att)); err != nil {
+		return web.Fail(err)
 	}
-	if err := model.Delete(r, &att); err != nil {
+	if err := media.Delete(r, &att); err != nil {
 		return web.Fail(err)
 	}
 	return web.NoContent()
 }
 
 func CommentsIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var filters struct {
 		PostID int64 `json:"post_id"`
 	}
@@ -607,7 +485,7 @@ func CommentsIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.JSON(rows)
+	return web.JSON(rows.Map(viewComment))
 }
 
 type StoreCommentInput struct {
@@ -620,7 +498,7 @@ type StoreCommentInput struct {
 
 func (f *StoreCommentInput) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.PostID, rule.Required, model.Exists[models.Post]()),
+		rule.Field(&f.PostID, rule.Required),
 		rule.Field(&f.AuthorName, rule.Required, rule.Max(120)),
 		rule.Field(&f.AuthorEmail, rule.Required, rule.Email),
 		rule.Field(&f.Content, rule.Required, rule.Min(2), rule.Max(5000)),
@@ -632,31 +510,23 @@ func CommentsStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
-	status := models.CommentStatusApproved
-	if site.CommentModeration {
-		status = models.CommentStatusPending
-	}
-	var uid *int64
-	if u := models.CurrentUser(r); u != nil {
-		id := u.ID
-		uid = &id
-	}
-	c := models.Comment{
-		SiteID:      site.ID,
-		PostID:      form.PostID,
-		ParentID:    form.ParentID,
-		UserID:      uid,
-		AuthorName:  form.AuthorName,
-		AuthorEmail: form.AuthorEmail,
-		Content:     blocks.SanitizeCommentHTML(form.Content),
-		Status:      status,
-		Meta:        db.JSON[map[string]any]{V: map[string]any{}},
-	}
-	if err := model.Create(r, &c); err != nil {
+	site := multisite.Current(r)
+	post, err := actions.FindCommentablePost(r, site, form.PostID)
+	if err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, c.PostID)
+	c, err := actions.SubmitComment(r, site, post, models.CurrentUser(r), actions.CommentInput{
+		ParentID:    form.ParentID,
+		AuthorName:  form.AuthorName,
+		AuthorEmail: form.AuthorEmail,
+		AuthorIP:    r.IP(),
+		UserAgent:   r.UserAgent(),
+		Content:     form.Content,
+		Path:        r.URL.Path,
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
 	return web.Created(c)
 }
 
@@ -664,7 +534,7 @@ func CommentsUpdate(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ModerateComments()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("comment")
 	if err != nil {
 		return web.Fail(err)
@@ -688,10 +558,9 @@ func CommentsUpdate(r *web.Request) *web.Response {
 	if content, ok := body.Content.Get(); ok {
 		c.Content = blocks.SanitizeCommentHTML(content)
 	}
-	if err := model.Save(r, &c); err != nil {
+	if err := actions.SaveComment(r, &c); err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, c.PostID)
 	return web.JSON(c)
 }
 
@@ -699,7 +568,7 @@ func CommentsDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ModerateComments()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("comment")
 	if err != nil {
 		return web.Fail(err)
@@ -708,16 +577,14 @@ func CommentsDestroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	postID := c.PostID
-	if err := model.Delete(r, &c); err != nil {
+	if err := actions.DeleteComment(r, &c); err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, postID)
 	return web.NoContent()
 }
 
 func MenusIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	rows, err := model.Query[models.Menu]().WhereEq("site_id", site.ID).OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
@@ -726,13 +593,13 @@ func MenusIndex(r *web.Request) *web.Response {
 }
 
 func SearchIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var q struct {
 		Q string `json:"q"`
 	}
 	_ = r.QueryInto(&q)
 	if strings.TrimSpace(q.Q) == "" {
-		return web.JSON([]models.Post{})
+		return web.JSON([]postView{})
 	}
 	rows, err := search.Query[models.Post](strings.TrimSpace(q.Q)).
 		WhereEq("site_id", site.ID).
@@ -743,7 +610,11 @@ func SearchIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.JSON(rows)
+	results := make([]postView, 0, len(rows))
+	for _, row := range rows {
+		results = append(results, viewPost(row))
+	}
+	return web.JSON(results)
 }
 
 func UsersMe(r *web.Request) *web.Response {
@@ -769,7 +640,7 @@ func SettingsShow(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageSiteOptions()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	opts, _ := options.Autoload(r, site.ID)
 	return web.JSON(map[string]any{
 		"site":    site,
@@ -793,7 +664,7 @@ func SettingsUpdate(r *web.Request) *web.Response {
 	); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	if v, ok := body.Name.Get(); ok {
 		site.Name = v
 	}
@@ -816,7 +687,7 @@ func SettingsUpdate(r *web.Request) *web.Response {
 
 // PluginProxy delegates /api/v1/plugins/{plugin}/{path...} to an active gRPC plugin's HandleHTTP RPC.
 func PluginProxy(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	pluginID := r.PathValue("plugin")
 	subPath := "/" + strings.TrimPrefix(r.PathValue("path"), "/")
 

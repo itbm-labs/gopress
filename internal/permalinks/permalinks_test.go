@@ -33,17 +33,17 @@ func TestBuildURLAndMatch(t *testing.T) {
 		t.Fatalf("cpt url = %q", got)
 	}
 
-	m, ok := Match(StructureDayAndName, "/2026/12/04/hello-gopress/", url.Values{}, nil)
+	m, ok := Match("/2026/12/04/hello-gopress/", url.Values{}, nil)
 	if !ok || m.Slug != "hello-gopress" || m.Year != 2026 || m.Month != 12 || m.Day != 4 {
 		t.Fatalf("unexpected day match: %+v ok=%v", m, ok)
 	}
 
-	m, ok = Match(StructurePostName, "/shop/mechanical-keyboard/", url.Values{}, map[string]string{"shop": "product"})
+	m, ok = Match("/shop/mechanical-keyboard/", url.Values{}, map[string]string{"shop": "product"})
 	if !ok || m.Kind != "cpt_slug" || m.PostType != "product" || m.Slug != "mechanical-keyboard" {
 		t.Fatalf("unexpected cpt match: %+v ok=%v", m, ok)
 	}
 
-	m, ok = Match(StructurePlain, "/", url.Values{"p": {"42"}}, nil)
+	m, ok = Match("/", url.Values{"p": {"42"}}, nil)
 	if !ok || m.Kind != "post_id" || m.PostID != 42 {
 		t.Fatalf("unexpected plain match: %+v ok=%v", m, ok)
 	}

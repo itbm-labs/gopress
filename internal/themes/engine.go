@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -79,6 +81,7 @@ type TemplateData struct {
 type Engine struct {
 	themesDir  string
 	fallbackFS fs.FS
+	funcs      template.FuncMap
 
 	mu       sync.RWMutex
 	cache    map[string]resolvedTemplate
@@ -93,10 +96,12 @@ type resolvedTemplate struct {
 
 // NewEngine creates a theme engine reading runtime themes from themesDir and falling
 // back to embedded core views under fallbackFS (e.g. resources.Views subdir "fallback").
-func NewEngine(themesDir string, fallbackFS fs.FS) *Engine {
+// rewriteSlug returns the URL base of a Custom Post Type, or "" when it has none.
+func NewEngine(themesDir string, fallbackFS fs.FS, rewriteSlug func(postType string) string) *Engine {
 	return &Engine{
 		themesDir:  themesDir,
 		fallbackFS: fallbackFS,
+		funcs:      templateFuncs(rewriteSlug),
 		cache:      make(map[string]resolvedTemplate),
 		themes:     make(map[string]ThemeJSON),
 	}
@@ -146,6 +151,12 @@ func (e *Engine) ListThemes() ([]ThemeJSON, error) {
 // LoadTheme parses theme.json for a theme slug, merging parent theme design tokens
 // when the theme declares "parent".
 func (e *Engine) LoadTheme(slug string) (ThemeJSON, error) {
+	return e.loadTheme(slug)
+}
+
+// loadTheme loads slug on behalf of its descendants, which are listed so that
+// themes that name each other as parent do not recurse forever.
+func (e *Engine) loadTheme(slug string, descendants ...string) (ThemeJSON, error) {
 	slug = cleanSlug(slug)
 	if slug == "" {
 		return defaultCoreTheme(), nil
@@ -171,8 +182,9 @@ func (e *Engine) LoadTheme(slug string) (ThemeJSON, error) {
 	}
 
 	// Merge parent theme tokens so child themes inherit palette, typography, menus, and stylesheets.
-	if meta.Parent != "" && meta.Parent != slug {
-		if parent, err := e.LoadTheme(meta.Parent); err == nil {
+	lineage := append(descendants, slug)
+	if meta.Parent != "" && !slices.Contains(lineage, meta.Parent) {
+		if parent, err := e.loadTheme(meta.Parent, lineage...); err == nil {
 			meta = mergeParentTheme(parent, meta)
 		}
 	}
@@ -188,12 +200,7 @@ func BuildThemeVarsCSS(theme ThemeJSON, overrides map[string]string) string {
 	var b strings.Builder
 	b.WriteString(":root {\n")
 	writeGroup := func(prefix string, m map[string]string) {
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
 			val := m[k]
 			if ov, ok := overrides[prefix+"-"+k]; ok && ov != "" {
 				val = ov
@@ -219,9 +226,7 @@ func (e *Engine) Render(themeSlug string, candidates []string, data TemplateData
 	}
 	data.Theme = themeMeta
 	data.ThemeVarsCSS = template.CSS(BuildThemeVarsCSS(themeMeta, data.Site.Settings.V.ThemeOverrides))
-	if data.Site.Settings.V.CustomCSS != "" {
-		data.CustomCSS = template.CSS(data.Site.Settings.V.CustomCSS)
-	}
+	data.CustomCSS = template.CSS(escapeStyleEnd(data.Site.Settings.V.CustomCSS))
 	if data.Year == 0 {
 		data.Year = time.Now().UTC().Year()
 	}
@@ -273,7 +278,7 @@ func (e *Engine) compileFirstMatch(theme ThemeJSON, candidates []string) (*templ
 		return nil, "", fmt.Errorf("no template matched candidates %v", candidates)
 	}
 
-	tmpl := template.New(filepath.Base(chosenSource)).Funcs(templateFuncs())
+	tmpl := template.New(filepath.Base(chosenSource)).Funcs(e.funcs)
 
 	// Load reusable template parts (header, footer, sidebar, etc.) in reverse precedence
 	// so child theme parts override parent theme parts, which override core fallback parts.
@@ -385,34 +390,29 @@ func mergeParentTheme(parent, child ThemeJSON) ThemeJSON {
 	merged.Settings.Layout = mergeStringMap(parent.Settings.Layout, child.Settings.Layout)
 	merged.MenuLocations = mergeStringMap(parent.MenuLocations, child.MenuLocations)
 
-	// Prefix parent stylesheets with parent theme asset route, then append child stylesheets.
-	var sheets []string
-	for _, s := range parent.Stylesheets {
-		if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "http") {
-			sheets = append(sheets, s)
-		} else {
-			sheets = append(sheets, "/themes/"+parent.Slug+"/assets/"+strings.TrimPrefix(s, "/"))
+	// Resolve stylesheets against the theme that owns them, parent first.
+	merged.Stylesheets = nil
+	for _, theme := range []ThemeJSON{parent, child} {
+		for _, sheet := range theme.Stylesheets {
+			merged.Stylesheets = append(merged.Stylesheets, assetURL(theme, sheet))
 		}
 	}
-	for _, s := range child.Stylesheets {
-		if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "http") {
-			sheets = append(sheets, s)
-		} else {
-			sheets = append(sheets, "/themes/"+child.Slug+"/assets/"+strings.TrimPrefix(s, "/"))
-		}
-	}
-	merged.Stylesheets = sheets
 	return merged
+}
+
+// assetURL returns the public URL of a file in the theme's assets directory.
+// Absolute URLs and root-relative paths are returned unchanged.
+func assetURL(theme ThemeJSON, asset string) string {
+	if strings.HasPrefix(asset, "/") || strings.HasPrefix(asset, "http://") || strings.HasPrefix(asset, "https://") {
+		return asset
+	}
+	return "/themes/" + theme.Slug + "/assets/" + asset
 }
 
 func mergeStringMap(base, override map[string]string) map[string]string {
 	out := make(map[string]string, len(base)+len(override))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range override {
-		out[k] = v
-	}
+	maps.Copy(out, base)
+	maps.Copy(out, override)
 	return out
 }
 
@@ -440,10 +440,10 @@ func defaultCoreTheme() ThemeJSON {
 	}
 }
 
-func templateFuncs() template.FuncMap {
+func templateFuncs(rewriteSlug func(postType string) string) template.FuncMap {
 	return template.FuncMap{
 		"postURL": func(site models.Site, post models.Post) string {
-			return permalinks.BuildURL(site.PermalinkStructure, post, "")
+			return permalinks.BuildURL(site.PermalinkStructure, post, rewriteSlug(post.PostType))
 		},
 		"formatDate": func(t *time.Time) string {
 			if t == nil || t.IsZero() {
@@ -457,12 +457,7 @@ func templateFuncs() template.FuncMap {
 			}
 			return t.UTC().Format("January 2, 2006")
 		},
-		"assetURL": func(theme ThemeJSON, asset string) string {
-			if strings.HasPrefix(asset, "/") || strings.HasPrefix(asset, "http://") || strings.HasPrefix(asset, "https://") {
-				return asset
-			}
-			return "/themes/" + theme.Slug + "/assets/" + strings.TrimPrefix(asset, "/")
-		},
+		"assetURL": assetURL,
 		"safeHTML": func(s string) template.HTML {
 			return template.HTML(s)
 		},
@@ -479,10 +474,14 @@ func cleanSlug(s string) string {
 	return s
 }
 
+// sanitizeCSSValue removes the characters that would let a design token end its
+// declaration, its rule, or the surrounding <style> element.
 func sanitizeCSSValue(v string) string {
-	v = strings.ReplaceAll(v, ";", "")
-	v = strings.ReplaceAll(v, "}", "")
-	v = strings.ReplaceAll(v, "{", "")
-	v = strings.ReplaceAll(v, "</style", "")
-	return strings.TrimSpace(v)
+	return strings.TrimSpace(strings.NewReplacer(";", "", "{", "", "}", "", "<", "").Replace(v))
+}
+
+// escapeStyleEnd stops css from closing its <style> element. A backslash before "/"
+// does not change the meaning of a CSS string or comment.
+func escapeStyleEnd(css string) string {
+	return strings.ReplaceAll(css, "</", `<\/`)
 }

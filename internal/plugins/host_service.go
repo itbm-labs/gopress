@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type HostBackend interface {
 	GetOption(ctx context.Context, siteID int64, key string) ([]byte, bool, error)
 	SetOption(ctx context.Context, siteID int64, key string, valueJSON []byte) error
 	QueryPosts(ctx context.Context, siteID int64, postType, status string, limit, offset int) ([]*pb.PostSummary, error)
+	// PostType returns the type of an existing post.
+	PostType(ctx context.Context, siteID, postID int64) (string, error)
+	// UpsertPost creates or updates a post. Callers must set the request's post type.
 	UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) (string, error)
 }
 
@@ -193,9 +197,23 @@ func (s *HostServer) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 		return nil, status.Error(codes.Unauthenticated, "missing plugin principal")
 	}
 	postType := req.GetPostType()
-	if postType == "" {
+	if req.GetId() != "" {
+		// An update applies to the stored type, whatever type the plugin claims.
+		siteID, err := parseID(req.GetSiteId())
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, "invalid site_id")
+		}
+		postID, err := parseID(req.GetId())
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, "invalid post id")
+		}
+		if postType, err = s.backend.PostType(s.callContext(ctx), siteID, postID); err != nil {
+			return nil, status.Errorf(codes.NotFound, "find post: %v", err)
+		}
+	} else if postType == "" {
 		postType = "post"
 	}
+	req.PostType = postType
 	allowed := p.Permissions["posts:write"] || p.Permissions["posts:write:*"] || p.Permissions["posts:write:"+postType]
 	if !allowed {
 		return nil, status.Errorf(codes.PermissionDenied, "plugin lacks posts:write:%s permission", postType)
@@ -255,6 +273,11 @@ func (DBHostBackend) QueryPosts(ctx context.Context, siteID int64, postType, pos
 	return out, nil
 }
 
+func (DBHostBackend) PostType(ctx context.Context, siteID, postID int64) (string, error) {
+	post, err := model.Query[models.Post]().WhereEq("site_id", siteID).Find(ctx, postID)
+	return post.PostType, err
+}
+
 func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) (string, error) {
 	siteID, err := parseID(req.GetSiteId())
 	if err != nil {
@@ -262,11 +285,15 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 	}
 	var blocksList []models.BlockNode
 	if len(req.GetContentBlocksJson()) > 0 {
-		_ = json.Unmarshal(req.GetContentBlocksJson(), &blocksList)
+		if err := json.Unmarshal(req.GetContentBlocksJson(), &blocksList); err != nil {
+			return "", fmt.Errorf("decode content_blocks_json: %w", err)
+		}
 	}
 	metaMap := map[string]any{}
 	if len(req.GetMetaJson()) > 0 {
-		_ = json.Unmarshal(req.GetMetaJson(), &metaMap)
+		if err := json.Unmarshal(req.GetMetaJson(), &metaMap); err != nil {
+			return "", fmt.Errorf("decode meta_json: %w", err)
+		}
 	}
 
 	if req.GetId() != "" {
@@ -299,7 +326,7 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 		return strconv.FormatInt(post.ID, 10), nil
 	}
 
-	// Find an admin author to own plugin-generated records.
+	// The first account, created at installation, owns plugin-generated records.
 	author, err := model.Query[models.User]().OrderBy("id").First(ctx)
 	if err != nil {
 		return "", err

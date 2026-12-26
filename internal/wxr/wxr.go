@@ -4,8 +4,16 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+)
+
+const (
+	wpTimeLayout = "2006-01-02 15:04:05"
+
+	excerptNamespacePrefix = "http://wordpress.org/export/"
 )
 
 // Document represents a WordPress eXtended RSS (WXR 1.2) archive.
@@ -54,6 +62,8 @@ type ItemCategory struct {
 }
 
 type Comment struct {
+	ID          string
+	ParentID    string // "0" or empty for a top-level comment
 	AuthorName  string
 	AuthorEmail string
 	AuthorURL   string
@@ -75,6 +85,7 @@ func Parse(r io.Reader) (*Document, error) {
 		inTag      bool
 		inComment  bool
 		inMeta     bool
+		inImage    bool
 
 		curItem     Item
 		curAuthor   Author
@@ -82,7 +93,7 @@ func Parse(r io.Reader) (*Document, error) {
 		curComment  Comment
 		curMetaKey  string
 		curMetaVal  string
-		currentElem string
+		currentElem xml.Name
 	)
 
 	for {
@@ -97,10 +108,13 @@ func Parse(r io.Reader) (*Document, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			name := t.Name.Local
-			currentElem = name
+			currentElem = t.Name
 			switch name {
 			case "channel":
 				inChannel = true
+			case "image":
+				// The site icon has its own title and link, which are not the site's.
+				inImage = true
 			case "author":
 				if inChannel && !inItem {
 					inAuthor = true
@@ -124,7 +138,7 @@ func Parse(r io.Reader) (*Document, error) {
 							curItem.Categories = append(curItem.Categories, cat)
 						}
 					}
-					currentElem = ""
+					currentElem = xml.Name{}
 				} else if inChannel {
 					inCategory = true
 					curTerm = Term{Taxonomy: "category"}
@@ -152,12 +166,12 @@ func Parse(r io.Reader) (*Document, error) {
 
 		case xml.CharData:
 			val := string(t)
-			if currentElem == "" {
+			if currentElem.Local == "" || inImage {
 				continue
 			}
 			switch {
 			case inAuthor:
-				switch currentElem {
+				switch currentElem.Local {
 				case "author_login":
 					curAuthor.Login += val
 				case "author_email":
@@ -166,7 +180,7 @@ func Parse(r io.Reader) (*Document, error) {
 					curAuthor.DisplayName += val
 				}
 			case inCategory:
-				switch currentElem {
+				switch currentElem.Local {
 				case "category_nicename":
 					curTerm.Slug += val
 				case "cat_name":
@@ -177,7 +191,7 @@ func Parse(r io.Reader) (*Document, error) {
 					curTerm.Description += val
 				}
 			case inTag:
-				switch currentElem {
+				switch currentElem.Local {
 				case "tag_slug":
 					curTerm.Slug += val
 				case "tag_name":
@@ -186,33 +200,33 @@ func Parse(r io.Reader) (*Document, error) {
 					curTerm.Description += val
 				}
 			case inComment:
-				switch currentElem {
+				switch currentElem.Local {
 				case "comment_author":
 					curComment.AuthorName += val
 				case "comment_author_email":
 					curComment.AuthorEmail += val
 				case "comment_author_url":
 					curComment.AuthorURL += val
+				case "comment_id":
+					curComment.ID += val
+				case "comment_parent":
+					curComment.ParentID += val
 				case "comment_date_gmt", "comment_date":
-					if curComment.Date.IsZero() {
-						if ts, ok := parseWPTime(strings.TrimSpace(val)); ok {
-							curComment.Date = ts
-						}
-					}
+					setWPTime(&curComment.Date, currentElem.Local, val)
 				case "comment_content":
 					curComment.Content += val
 				case "comment_approved":
 					curComment.Approved += val
 				}
 			case inMeta:
-				switch currentElem {
+				switch currentElem.Local {
 				case "meta_key":
 					curMetaKey += val
 				case "meta_value":
 					curMetaVal += val
 				}
 			case inItem:
-				switch currentElem {
+				switch currentElem.Local {
 				case "title":
 					curItem.Title += val
 				case "post_name":
@@ -224,22 +238,17 @@ func Parse(r io.Reader) (*Document, error) {
 				case "creator":
 					curItem.AuthorLogin += val
 				case "encoded":
-					// In WXR both content:encoded and excerpt:encoded share local name "encoded";
-					// first occurrence is content, second is excerpt.
-					if curItem.Content == "" {
-						curItem.Content += val
-					} else {
+					// content:encoded and excerpt:encoded differ only in their namespace.
+					if strings.HasPrefix(currentElem.Space, excerptNamespacePrefix) {
 						curItem.Excerpt += val
+					} else {
+						curItem.Content += val
 					}
 				case "post_date_gmt", "post_date":
-					if curItem.PublishedAt.IsZero() {
-						if ts, ok := parseWPTime(strings.TrimSpace(val)); ok {
-							curItem.PublishedAt = ts
-						}
-					}
+					setWPTime(&curItem.PublishedAt, currentElem.Local, val)
 				}
 			case inChannel:
-				switch currentElem {
+				switch currentElem.Local {
 				case "title":
 					doc.SiteTitle += val
 				case "link":
@@ -251,7 +260,7 @@ func Parse(r io.Reader) (*Document, error) {
 
 		case xml.EndElement:
 			name := t.Name.Local
-			currentElem = ""
+			currentElem = xml.Name{}
 			switch name {
 			case "author":
 				if inAuthor {
@@ -281,6 +290,8 @@ func Parse(r io.Reader) (*Document, error) {
 					curComment.AuthorEmail = strings.TrimSpace(curComment.AuthorEmail)
 					curComment.Content = strings.TrimSpace(curComment.Content)
 					curComment.Approved = strings.TrimSpace(curComment.Approved)
+					curComment.ID = strings.TrimSpace(curComment.ID)
+					curComment.ParentID = strings.TrimSpace(curComment.ParentID)
 					curItem.Comments = append(curItem.Comments, curComment)
 					inComment = false
 				}
@@ -308,6 +319,8 @@ func Parse(r io.Reader) (*Document, error) {
 					doc.Items = append(doc.Items, curItem)
 					inItem = false
 				}
+			case "image":
+				inImage = false
 			case "channel":
 				inChannel = false
 			}
@@ -322,96 +335,125 @@ func Parse(r io.Reader) (*Document, error) {
 
 // Export writes a valid WordPress WXR 1.2 XML export stream.
 func Export(w io.Writer, doc *Document) error {
-	if _, err := io.WriteString(w, xml.Header); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(w, `<rss version="2.0" xmlns:excerpt="http://wordpress.org/export/1.2/excerpt/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:wp="http://wordpress.org/export/1.2/">`+"\n<channel>\n"); err != nil {
-		return err
-	}
-	writeTag := func(tag, val string) error {
-		var buf strings.Builder
-		_ = xml.EscapeText(&buf, []byte(val))
-		_, err := fmt.Fprintf(w, "  <%s>%s</%s>\n", tag, buf.String(), tag)
-		return err
-	}
-
-	_ = writeTag("title", doc.SiteTitle)
-	_ = writeTag("link", doc.SiteLink)
-	_ = writeTag("description", doc.Description)
-	_ = writeTag("wp:wxr_version", "1.2")
+	x := &exporter{w: w}
+	x.raw(xml.Header)
+	x.raw(`<rss version="2.0" xmlns:excerpt="http://wordpress.org/export/1.2/excerpt/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:wp="http://wordpress.org/export/1.2/">` + "\n<channel>\n")
+	x.tag("title", doc.SiteTitle)
+	x.tag("link", doc.SiteLink)
+	x.tag("description", doc.Description)
+	x.tag("wp:wxr_version", "1.2")
 
 	for _, a := range doc.Authors {
-		_, _ = io.WriteString(w, "  <wp:author>\n")
-		_ = writeTag("wp:author_login", a.Login)
-		_ = writeTag("wp:author_email", a.Email)
-		_ = writeTag("wp:author_display_name", a.DisplayName)
-		_, _ = io.WriteString(w, "  </wp:author>\n")
+		x.raw("  <wp:author>\n")
+		x.tag("wp:author_login", a.Login)
+		x.tag("wp:author_email", a.Email)
+		x.tag("wp:author_display_name", a.DisplayName)
+		x.raw("  </wp:author>\n")
 	}
 
 	for _, c := range doc.Categories {
-		_, _ = io.WriteString(w, "  <wp:category>\n")
-		_ = writeTag("wp:category_nicename", c.Slug)
-		_ = writeTag("wp:cat_name", c.Name)
-		_ = writeTag("wp:category_parent", c.ParentSlug)
-		_ = writeTag("wp:category_description", c.Description)
-		_, _ = io.WriteString(w, "  </wp:category>\n")
+		x.raw("  <wp:category>\n")
+		x.tag("wp:category_nicename", c.Slug)
+		x.tag("wp:cat_name", c.Name)
+		x.tag("wp:category_parent", c.ParentSlug)
+		x.tag("wp:category_description", c.Description)
+		x.raw("  </wp:category>\n")
 	}
 
 	for _, t := range doc.Tags {
-		_, _ = io.WriteString(w, "  <wp:tag>\n")
-		_ = writeTag("wp:tag_slug", t.Slug)
-		_ = writeTag("wp:tag_name", t.Name)
-		_ = writeTag("wp:tag_description", t.Description)
-		_, _ = io.WriteString(w, "  </wp:tag>\n")
+		x.raw("  <wp:tag>\n")
+		x.tag("wp:tag_slug", t.Slug)
+		x.tag("wp:tag_name", t.Name)
+		x.tag("wp:tag_description", t.Description)
+		x.raw("  </wp:tag>\n")
 	}
 
 	for _, item := range doc.Items {
-		_, _ = io.WriteString(w, "  <item>\n")
-		_ = writeTag("title", item.Title)
-		_ = writeTag("dc:creator", item.AuthorLogin)
-		_ = writeTag("content:encoded", item.Content)
-		_ = writeTag("excerpt:encoded", item.Excerpt)
-		_ = writeTag("wp:post_name", item.Slug)
-		_ = writeTag("wp:post_type", item.PostType)
-		_ = writeTag("wp:status", item.Status)
-		if !item.PublishedAt.IsZero() {
-			_ = writeTag("wp:post_date_gmt", item.PublishedAt.UTC().Format("2006-01-02 15:04:05"))
-		}
-		for _, c := range item.Categories {
-			var nameBuf strings.Builder
-			_ = xml.EscapeText(&nameBuf, []byte(c.Name))
-			_, _ = fmt.Fprintf(w, `    <category domain="%s" nicename="%s">%s</category>`+"\n", c.Domain, c.NiceName, nameBuf.String())
-		}
-		for k, v := range item.Meta {
-			_, _ = io.WriteString(w, "    <wp:postmeta>\n")
-			_ = writeTag("wp:meta_key", k)
-			_ = writeTag("wp:meta_value", v)
-			_, _ = io.WriteString(w, "    </wp:postmeta>\n")
-		}
-		for _, cm := range item.Comments {
-			_, _ = io.WriteString(w, "    <wp:comment>\n")
-			_ = writeTag("wp:comment_author", cm.AuthorName)
-			_ = writeTag("wp:comment_author_email", cm.AuthorEmail)
-			_ = writeTag("wp:comment_author_url", cm.AuthorURL)
-			if !cm.Date.IsZero() {
-				_ = writeTag("wp:comment_date_gmt", cm.Date.UTC().Format("2006-01-02 15:04:05"))
-			}
-			_ = writeTag("wp:comment_content", cm.Content)
-			_ = writeTag("wp:comment_approved", cm.Approved)
-			_, _ = io.WriteString(w, "    </wp:comment>\n")
-		}
-		_, _ = io.WriteString(w, "  </item>\n")
+		x.item(item)
 	}
 
-	_, err := io.WriteString(w, "</channel>\n</rss>\n")
-	return err
+	x.raw("</channel>\n</rss>\n")
+	return x.err
+}
+
+// exporter writes XML fragments and remembers the first write error.
+type exporter struct {
+	w   io.Writer
+	err error
+}
+
+func (x *exporter) raw(s string) {
+	if x.err == nil {
+		_, x.err = io.WriteString(x.w, s)
+	}
+}
+
+func (x *exporter) tag(name, value string) {
+	x.raw("  <" + name + ">" + escape(value) + "</" + name + ">\n")
+}
+
+func (x *exporter) date(name string, t time.Time) {
+	if !t.IsZero() {
+		x.tag(name, t.UTC().Format(wpTimeLayout))
+	}
+}
+
+func (x *exporter) item(item Item) {
+	x.raw("  <item>\n")
+	x.tag("title", item.Title)
+	x.tag("dc:creator", item.AuthorLogin)
+	x.tag("content:encoded", item.Content)
+	x.tag("excerpt:encoded", item.Excerpt)
+	x.tag("wp:post_name", item.Slug)
+	x.tag("wp:post_type", item.PostType)
+	x.tag("wp:status", item.Status)
+	x.date("wp:post_date_gmt", item.PublishedAt)
+	for _, c := range item.Categories {
+		x.raw(fmt.Sprintf(`    <category domain="%s" nicename="%s">%s</category>`+"\n", escape(c.Domain), escape(c.NiceName), escape(c.Name)))
+	}
+	for _, key := range slices.Sorted(maps.Keys(item.Meta)) {
+		x.raw("    <wp:postmeta>\n")
+		x.tag("wp:meta_key", key)
+		x.tag("wp:meta_value", item.Meta[key])
+		x.raw("    </wp:postmeta>\n")
+	}
+	for _, c := range item.Comments {
+		x.raw("    <wp:comment>\n")
+		x.tag("wp:comment_id", c.ID)
+		x.tag("wp:comment_author", c.AuthorName)
+		x.tag("wp:comment_author_email", c.AuthorEmail)
+		x.tag("wp:comment_author_url", c.AuthorURL)
+		x.date("wp:comment_date_gmt", c.Date)
+		x.tag("wp:comment_content", c.Content)
+		x.tag("wp:comment_approved", c.Approved)
+		x.tag("wp:comment_parent", c.ParentID)
+		x.raw("    </wp:comment>\n")
+	}
+	x.raw("  </item>\n")
+}
+
+func escape(s string) string {
+	var buf strings.Builder
+	_ = xml.EscapeText(&buf, []byte(s)) // A strings.Builder never fails.
+	return buf.String()
+}
+
+// setWPTime stores a parsed date. WordPress writes each date twice, in site time and
+// in GMT. The GMT value wins because the site's time zone is not in the export.
+func setWPTime(dst *time.Time, elem, val string) {
+	if !dst.IsZero() && !strings.HasSuffix(elem, "_gmt") {
+		return
+	}
+	if ts, ok := parseWPTime(strings.TrimSpace(val)); ok {
+		*dst = ts
+	}
 }
 
 func parseWPTime(s string) (time.Time, bool) {
 	if s == "" || s == "0000-00-00 00:00:00" {
 		return time.Time{}, false
 	}
-	for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339, time.RFC1123Z} {
+	for _, layout := range []string{wpTimeLayout, time.RFC3339, time.RFC1123Z} {
 		if ts, err := time.Parse(layout, s); err == nil {
 			return ts.UTC(), true
 		}

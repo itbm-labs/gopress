@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
+	"go.laravel.com/str"
 
 	"github.com/itbm-labs/gopress/events"
 	"github.com/itbm-labs/gopress/internal/options"
@@ -40,16 +41,13 @@ func OnCommentPosted(ctx context.Context, e events.CommentPosted) error {
 	_ = options.PurgePageCache(ctx, e.SiteID)
 
 	post, err := model.Query[models.Post]().With("author", "site").Find(ctx, e.PostID)
-	if err == nil && post.Author != nil && post.Author.Email != "" {
+	isSpam := e.Status == string(models.CommentStatusSpam)
+	if err == nil && !isSpam && post.Author != nil && post.Author.Email != "" {
 		siteName := "GoPress"
 		if post.Site != nil && post.Site.Name != "" {
 			siteName = post.Site.Name
 		}
 		comment, _ := model.Find[models.Comment](ctx, e.CommentID)
-		excerpt := comment.Content
-		if len(excerpt) > 240 {
-			excerpt = excerpt[:240] + "..."
-		}
 		moderateURL := config.From(ctx).App.URL + "/admin/comments"
 		if sendErr := mail.To(mail.Addr(post.Author.Email)).Send(ctx, mails.CommentNotification{
 			SiteName:    siteName,
@@ -57,7 +55,7 @@ func OnCommentPosted(ctx context.Context, e events.CommentPosted) error {
 			AuthorName:  e.AuthorName,
 			AuthorEmail: e.AuthorEmail,
 			Status:      e.Status,
-			Excerpt:     excerpt,
+			Excerpt:     str.Limit(comment.Content, 240),
 			ModerateURL: moderateURL,
 		}); sendErr != nil {
 			slog.WarnContext(ctx, "failed to send comment notification email", "err", sendErr)
