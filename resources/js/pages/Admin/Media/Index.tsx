@@ -247,6 +247,11 @@ export default function MediaIndex({ media }: MediaIndexProps) {
                                     className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
                                 />
                             </div>
+                            {Object.values(editForm.errors).map((message) => (
+                                <p key={message} className="text-rose-600">
+                                    {message}
+                                </p>
+                            ))}
                         </div>
 
                         <div className="mt-5 flex justify-end gap-2">

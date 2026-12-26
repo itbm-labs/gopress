@@ -1,6 +1,7 @@
 import { Link, router } from '@inertiajs/react';
 import { Check, Clock, ShieldAlert, Trash2 } from 'lucide-react';
 import AdminLayout from '@/layouts/AdminLayout';
+import { htmlToText } from '@/text';
 import type { Comment, Paginator } from '@/types/cms';
 
 interface CommentsIndexProps {
@@ -77,9 +78,7 @@ export default function CommentsIndex({ comments, filters }: CommentsIndexProps)
                                             {comment.status}
                                         </span>
                                     </div>
-                                    <p className="mt-1.5 text-sm text-slate-700">
-                                        {comment.content.replace(/<[^>]+>/g, '')}
-                                    </p>
+                                    <p className="mt-1.5 text-sm text-slate-700">{htmlToText(comment.content)}</p>
                                     <div className="mt-1.5 text-[11px] text-slate-400">
                                         {comment.post && (
                                             <Link

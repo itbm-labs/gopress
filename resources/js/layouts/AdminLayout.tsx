@@ -41,9 +41,11 @@ export default function AdminLayout({ title, subtitle, actions, children, fullBl
     const page = usePage<SharedProps>();
     const { auth, site } = page.props;
     const flash = page.flash as Record<string, unknown> | undefined;
+    const errors = [...new Set(Object.values(page.props.errors ?? {}))];
     const toast = typeof flash?.toast === 'string' ? flash.toast : null;
 
-    const [dismissedToast, setDismissedToast] = useState<string | null>(null);
+    // Remember the dismissed response, not its text, so that the same message can come again.
+    const [dismissedFlash, setDismissedFlash] = useState<object | null>(null);
     const [mobileOpen, setMobileOpen] = useState(false);
 
     const caps = useMemo(() => new Set(auth?.capabilities ?? []), [auth?.capabilities]);
@@ -59,11 +61,13 @@ export default function AdminLayout({ title, subtitle, actions, children, fullBl
                     href: '/admin/posts?type=post',
                     icon: FileText,
                     matchPrefix: '/admin/posts',
+                    capability: 'edit_posts',
                 },
                 {
                     label: 'Pages',
                     href: '/admin/posts?type=page',
                     icon: Files,
+                    capability: 'edit_pages',
                 },
                 {
                     label: 'Media Library',
@@ -118,11 +122,10 @@ export default function AdminLayout({ title, subtitle, actions, children, fullBl
             heading: 'System',
             items: [
                 {
-                    label: 'Users & Tokens',
+                    label: can('edit_users') ? 'Users & Tokens' : 'API Tokens',
                     href: '/admin/users',
                     icon: Users,
                     matchPrefix: '/admin/users',
-                    capability: 'list_users',
                 },
                 {
                     label: 'Settings',
@@ -294,18 +297,29 @@ export default function AdminLayout({ title, subtitle, actions, children, fullBl
                     {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
                 </header>
 
-                {toast && dismissedToast !== toast && (
+                {toast && dismissedFlash !== flash && (
                     <div className="mx-4 mt-4 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900 sm:mx-6">
                         <span>{toast}</span>
                         <button
                             type="button"
-                            onClick={() => setDismissedToast(toast)}
+                            onClick={() => setDismissedFlash(flash ?? null)}
                             className="ml-4 rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
                             aria-label="Dismiss notification"
                         >
                             <X className="h-4 w-4" />
                         </button>
                     </div>
+                )}
+
+                {errors.length > 0 && (
+                    <ul
+                        role="alert"
+                        className="mx-4 mt-4 space-y-1 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-900 sm:mx-6"
+                    >
+                        {errors.map((message) => (
+                            <li key={message}>{message}</li>
+                        ))}
+                    </ul>
                 )}
 
                 <main className={fullBleed ? 'flex-1' : 'mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6'}>{children}</main>

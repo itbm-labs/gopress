@@ -1,6 +1,7 @@
 import { Deferred, Link } from '@inertiajs/react';
 import { FileText, Files, Image as ImageIcon, MessageSquare, PenSquare, Plug, Plus, Users } from 'lucide-react';
 import AdminLayout from '@/layouts/AdminLayout';
+import { htmlToText } from '@/text';
 import type { Comment, Post, Site } from '@/types/cms';
 
 interface DashboardStats {
@@ -206,7 +207,7 @@ export default function Dashboard({ site, stats, recentPosts, recentComments }: 
                                             </span>
                                         </div>
                                         <p className="mt-1 line-clamp-2 text-xs text-slate-600">
-                                            {comment.content.replace(/<[^>]+>/g, '')}
+                                            {htmlToText(comment.content)}
                                         </p>
                                         {comment.post && (
                                             <div className="mt-1 text-[11px] text-slate-400">
