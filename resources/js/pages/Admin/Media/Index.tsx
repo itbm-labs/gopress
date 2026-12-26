@@ -56,7 +56,7 @@ export default function MediaIndex({ media }: MediaIndexProps) {
     return (
         <AdminLayout
             title="Media Library"
-            subtitle={`${media.total} attachments · Automatic EXIF stripping & responsive thumbnail generation`}
+            subtitle={`${media.total} attachments · Responsive thumbnails without EXIF metadata`}
         >
             <form onSubmit={handleUpload} className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <h2 className="mb-3 text-sm font-semibold text-slate-900">Upload New Media</h2>

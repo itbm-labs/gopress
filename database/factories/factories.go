@@ -3,7 +3,6 @@ package factories
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/factory"
@@ -23,13 +22,6 @@ var User = factory.New(func(fake *factory.Faker) models.User {
 	}
 })
 
-func WithRole(role models.Role) func(*factory.Faker, *models.User) {
-	return func(_ *factory.Faker, u *models.User) {
-		u.Role = role
-	}
-}
-
-func SuperAdmin(_ *factory.Faker, u *models.User)    { u.Role = models.RoleSuperAdmin }
 func Administrator(_ *factory.Faker, u *models.User) { u.Role = models.RoleAdministrator }
 func Editor(_ *factory.Faker, u *models.User)        { u.Role = models.RoleEditor }
 func Contributor(_ *factory.Faker, u *models.User)   { u.Role = models.RoleContributor }
@@ -54,12 +46,6 @@ var Site = factory.New(func(fake *factory.Faker) models.Site {
 	}
 })
 
-func PrimarySite(_ *factory.Faker, s *models.Site) {
-	s.Domain = "localhost"
-	s.Path = "/"
-	s.IsPrimary = true
-}
-
 var Post = factory.New(func(fake *factory.Faker) models.Post {
 	title := fake.Sentence()
 	slug := fmt.Sprintf("%s-%d", fake.Slug(), fake.Number(100, 999999))
@@ -83,24 +69,6 @@ var Post = factory.New(func(fake *factory.Faker) models.Post {
 		CommentStatus: "open",
 	}
 }).For("site", Site).For("author", User)
-
-func Published(fake *factory.Faker, p *models.Post) {
-	p.Status = models.PostStatusPublish
-	now := fake.Now().Add(-1 * time.Hour)
-	p.PublishedAt = &now
-}
-
-func Scheduled(delay time.Duration) func(*factory.Faker, *models.Post) {
-	return func(fake *factory.Faker, p *models.Post) {
-		p.Status = models.PostStatusFuture
-		at := fake.Now().Add(delay)
-		p.PublishedAt = &at
-	}
-}
-
-func Page(_ *factory.Faker, p *models.Post) {
-	p.PostType = "page"
-}
 
 var Taxonomy = factory.New(func(fake *factory.Faker) models.Taxonomy {
 	slug := strings.ToLower(fake.Unique().Word())

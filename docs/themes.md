@@ -53,14 +53,14 @@ themes/
       "accent": "#60a5fa",
       "border": "#1f2937"
     },
-    "fonts": {
-      "sans": "Inter, system-ui, sans-serif",
-      "serif": "Newsreader, Georgia, serif",
+    "typography": {
+      "body": "Inter, system-ui, sans-serif",
+      "heading": "Newsreader, Georgia, serif",
       "mono": "JetBrains Mono, ui-monospace, monospace"
     },
     "layout": {
-      "contentWidth": "740px",
-      "wideWidth": "1120px"
+      "content-width": "740px",
+      "wide-width": "1120px"
     }
   }
 }
@@ -79,11 +79,11 @@ For each view, GoPress checks candidates in order across:
 
 | View | Candidate Cascade (First Match Wins) |
 | --- | --- |
-| Front Page | `front-page.html` → `home.html` → `index.html` |
-| Single Post / CPT | Custom `post.Template` → `single-{post_type}-{slug}.html` → `single-{post_type}.html` → `single.html` → `singular.html` → `index.html` |
+| Front Page | Latest posts: `front-page.html` → `home.html` → `index.html`. Static homepage: `front-page.html`, then the Static Page cascade |
+| Single Post / CPT | `single-{post_type}-{slug}.html` → `single-{post_type}.html` → `single.html` → `singular.html` → `index.html` |
 | Static Page | Custom `post.Template` → `page-{slug}.html` → `page-{id}.html` → `page.html` → `singular.html` → `index.html` |
-| Taxonomy Archive | `taxonomy-{taxonomy}-{slug}.html` → `taxonomy-{taxonomy}.html` → `category-{slug}.html` / `tag-{slug}.html` → `archive.html` → `index.html` |
-| Author Archive | `author-{username}.html` → `author-{id}.html` → `author.html` → `archive.html` → `index.html` |
+| Taxonomy Archive | `category-{slug}.html` → `category.html` (or `tag-{slug}.html` → `tag.html`) → `taxonomy-{taxonomy}-{slug}.html` → `taxonomy-{taxonomy}.html` → `taxonomy.html` → `archive.html` → `index.html` |
+| Author Archive | `author-{username}.html` → `author.html` → `archive.html` → `index.html` |
 | Date Archive | `date.html` → `archive.html` → `index.html` |
 | Search Results | `search.html` → `index.html` |
 | Not Found (404) | `404.html` → `index.html` |
@@ -98,8 +98,9 @@ Every template receives a `themes.TemplateData` struct:
 
 - `.Site` — Active `models.Site` (name, tagline, permalink structure, active theme, settings)
 - `.Theme` — Resolved merged `ThemeJSON`
-- `.ThemeVarsCSS` — Safe `<style>` block containing `:root { --gp-*; }` variables and Custom CSS
-- `.Meta` — Built-in SEO meta (`Title`, `Description`, `Canonical`, `OGTitle`, `OGImage`, `Robots`, `JSONLD`)
+- `.ThemeVarsCSS` — The `:root { --gp-*; }` variables. Put it in a `<style>` element
+- `.CustomCSS` — The Custom CSS of the site. Put it in the same `<style>` element, after `.ThemeVarsCSS`
+- `.Meta` — Built-in SEO meta (`Title`, `Description`, `Canonical`, `Robots`, `OGType`, `OGImage`, `SiteName`, `JSONLD`)
 - `.Post` / `.RenderedHTML` — Current entry and hydrated block HTML (on singular views)
 - `.Posts` — Slice of posts (on index, archive, and search views)
 - `.Comments` — Nested `[]*models.CommentNode` tree
@@ -110,9 +111,11 @@ Every template receives a `themes.TemplateData` struct:
 ### Helper Functions
 
 - `{{ postURL .Site $post }}` — Builds the canonical permalink URL for `$post`
-- `{{ assetURL .Theme.Slug "style.css" }}` — Builds `/themes/<slug>/assets/style.css` (served safely via Go's `os.OpenInRoot` to prevent path traversal)
-- `{{ formatDate $time "Jan 2, 2006" }}` — Formats timestamps cleanly
+- `{{ assetURL .Theme "style.css" }}` — Builds `/themes/<slug>/assets/style.css` (served safely via Go's `os.OpenInRoot` to prevent path traversal)
+- `{{ formatDate $post.PublishedAt }}` — Formats an optional time as `January 2, 2006`
+- `{{ formatTime $comment.CreatedAt }}` — Does the same for a time that is always set
 - `{{ safeHTML $str }}` — Marks already-sanitized HTML as `template.HTML`
+- `{{ add $a $b }}`, `{{ sub $a $b }}` — Integer arithmetic, for example for page numbers
 
 ---
 

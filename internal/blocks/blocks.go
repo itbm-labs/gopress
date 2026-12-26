@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/itbm-labs/gopress/models"
@@ -67,8 +69,9 @@ func CoreCatalog() []BlockDefinition {
 }
 
 // PlaceholderComment returns the deterministic HTML comment marker used for dynamic block hydration.
+// Authors choose both values, so they are escaped to stop them from closing the comment.
 func PlaceholderComment(instanceID, blockType string) string {
-	return fmt.Sprintf("<!-- gopress:block:%s:%s -->", instanceID, blockType)
+	return fmt.Sprintf("<!-- gopress:block:%s:%s -->", html.EscapeString(instanceID), html.EscapeString(blockType))
 }
 
 // Render converts a BlockNode AST into static HTML plus a list of dynamic plugin block refs.
@@ -82,20 +85,14 @@ func Render(nodes []models.BlockNode, opts RenderOptions) RenderResult {
 
 	out := buf.String()
 	if !opts.AllowUnsafeHTML {
-		// Preserve hydration comment markers across sanitization using sentinel tokens.
-		if len(dynamic) > 0 {
-			tokens := make([]string, len(dynamic))
-			for i, ref := range dynamic {
-				tok := fmt.Sprintf("GOPRESSDYNBLOCKTOKEN%dX", i)
-				tokens[i] = tok
-				out = strings.ReplaceAll(out, PlaceholderComment(ref.InstanceID, ref.BlockType), tok)
-			}
-			out = SanitizePostHTML(out)
-			for i, ref := range dynamic {
-				out = strings.ReplaceAll(out, tokens[i], PlaceholderComment(ref.InstanceID, ref.BlockType))
-			}
-		} else {
-			out = SanitizePostHTML(out)
+		// The sanitizer removes comments, so swap hydration markers for sentinel tokens around it.
+		token := func(i int) string { return fmt.Sprintf("GOPRESSDYNBLOCKTOKEN%dX", i) }
+		for i, ref := range dynamic {
+			out = strings.ReplaceAll(out, PlaceholderComment(ref.InstanceID, ref.BlockType), token(i))
+		}
+		out = SanitizePostHTML(out)
+		for i, ref := range dynamic {
+			out = strings.ReplaceAll(out, token(i), PlaceholderComment(ref.InstanceID, ref.BlockType))
 		}
 	}
 
@@ -140,9 +137,11 @@ func collectDynamic(refs *[]DynamicBlockRef, node models.BlockNode, index int, o
 }
 
 // HydrateDynamic replaces dynamic block placeholders with rendered plugin HTML.
+// Inner blocks come before their parents in refs. The loop runs backwards so that a
+// parent's HTML is in place before the placeholders inside it are replaced.
 func HydrateDynamic(contentHTML string, refs []DynamicBlockRef, rendered map[string]string) string {
 	out := contentHTML
-	for _, ref := range refs {
+	for _, ref := range slices.Backward(refs) {
 		replacement := fmt.Sprintf("<!-- block %s unavailable -->", html.EscapeString(ref.BlockType))
 		if h, ok := rendered[ref.InstanceID]; ok {
 			replacement = h
@@ -152,27 +151,27 @@ func HydrateDynamic(contentHTML string, refs []DynamicBlockRef, rendered map[str
 	return out
 }
 
-// ExtractPlainText extracts searchable plain text from a BlockNode AST.
-func ExtractPlainText(nodes []models.BlockNode) string {
-	var parts []string
-	var walk func([]models.BlockNode)
-	walk = func(list []models.BlockNode) {
-		for _, n := range list {
-			for _, key := range []string{"content", "title", "caption", "text", "citation"} {
-				if s := attrString(n.Attributes, key); s != "" {
-					parts = append(parts, stripTags(s))
-				}
-			}
-			if items := attrStringSlice(n.Attributes, "items"); len(items) > 0 {
-				parts = append(parts, items...)
-			}
-			if len(n.InnerBlocks) > 0 {
-				walk(n.InnerBlocks)
+// SanitizeRawBlocks returns a copy of nodes with the raw HTML in core/html and
+// core/shortcode blocks sanitized. Content from people who may not publish raw HTML
+// must be stored in this form, because an administrator who later saves the same
+// blocks renders them without sanitization.
+func SanitizeRawBlocks(nodes []models.BlockNode) []models.BlockNode {
+	out := slices.Clone(nodes)
+	for i := range out {
+		node := &out[i]
+		if raw := attrString(node.Attributes, "content"); raw != "" {
+			switch node.BlockType {
+			case "core/html":
+				node.Attributes = maps.Clone(node.Attributes)
+				node.Attributes["content"] = SanitizePostHTML(raw)
+			case "core/shortcode":
+				node.Attributes = maps.Clone(node.Attributes)
+				node.Attributes["content"] = sanitizeShortcodeText(raw)
 			}
 		}
+		node.InnerBlocks = SanitizeRawBlocks(node.InnerBlocks)
 	}
-	walk(nodes)
-	return strings.TrimSpace(strings.Join(parts, " "))
+	return out
 }
 
 func isCoreBlock(blockType string) bool {
@@ -514,8 +513,4 @@ func safeClassToken(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func stripTags(s string) string {
-	return bluemondayStrict().Sanitize(s)
 }

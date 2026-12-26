@@ -38,7 +38,6 @@ type runningProcess struct {
 	manifest   *Manifest
 	client     *goplugin.Client
 	loaded     *LoadedPlugin
-	token      string
 	stopCh     chan struct{}
 	crashCount int
 }
@@ -50,6 +49,10 @@ type Manager struct {
 	logger     *slog.Logger
 	dispatcher *Dispatcher
 	hostServer *HostServer
+
+	// lifecycle serializes activation, deactivation, and crash respawns, so that a
+	// respawn cannot re-register a plugin that is being deactivated or replaced.
+	lifecycle sync.Mutex
 
 	mu      sync.RWMutex
 	running map[string]*runningProcess
@@ -128,8 +131,11 @@ func (m *Manager) Activate(ctx context.Context, pluginID string) (*Manifest, err
 
 // ActivateManifest spawns and activates a parsed manifest directly.
 func (m *Manager) ActivateManifest(ctx context.Context, manifest *Manifest) error {
-	// Deactivate any previous instance to support zero-downtime hot reload.
-	m.Deactivate(manifest.ID)
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+
+	// Stop any previous instance so that activating a running plugin reloads it.
+	m.stop(manifest.ID)
 
 	proc, err := m.spawnProcess(ctx, manifest, 0)
 	if err != nil {
@@ -229,7 +235,6 @@ func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCou
 		manifest:   manifest,
 		client:     client,
 		loaded:     loaded,
-		token:      token,
 		stopCh:     make(chan struct{}),
 		crashCount: crashCount,
 	}, nil
@@ -249,14 +254,9 @@ func (m *Manager) supervise(manifest *Manifest, proc *runningProcess) {
 				continue
 			}
 
-			// Verify this process is still the active instance (not deactivated).
 			m.mu.Lock()
-			current, ok := m.running[manifest.ID]
-			if !ok || current != proc {
-				m.mu.Unlock()
-				return
-			}
-			crashes := proc.crashCount + 1
+			proc.crashCount++
+			crashes := proc.crashCount
 			m.mu.Unlock()
 
 			backoff := min(time.Duration(1<<min(crashes-1, 5))*250*time.Millisecond, 10*time.Second)
@@ -272,28 +272,48 @@ func (m *Manager) supervise(manifest *Manifest, proc *runningProcess) {
 			case <-time.After(backoff):
 			}
 
-			respawned, err := m.spawnProcess(context.Background(), manifest, crashes)
-			if err != nil {
+			if err := m.respawn(manifest, proc, crashes); err != nil {
 				m.logger.Error("plugin respawn failed", "plugin_id", manifest.ID, "err", err)
 				continue
 			}
-
-			m.mu.Lock()
-			if cur, ok := m.running[manifest.ID]; ok && cur == proc {
-				m.running[manifest.ID] = respawned
-				m.mu.Unlock()
-				go m.supervise(manifest, respawned)
-				return
-			}
-			m.mu.Unlock()
-			respawned.client.Kill()
 			return
 		}
 	}
 }
 
+// respawn replaces a crashed process, unless it has been deactivated or replaced meanwhile.
+func (m *Manager) respawn(manifest *Manifest, crashed *runningProcess, crashes int) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+
+	m.mu.RLock()
+	current := m.running[manifest.ID]
+	m.mu.RUnlock()
+	if current != crashed {
+		return nil
+	}
+
+	proc, err := m.spawnProcess(context.Background(), manifest, crashes)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.running[manifest.ID] = proc
+	m.mu.Unlock()
+
+	go m.supervise(manifest, proc)
+	return nil
+}
+
 // Deactivate unregisters hooks, revokes HostService credentials, and terminates the subprocess.
 func (m *Manager) Deactivate(pluginID string) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.stop(pluginID)
+}
+
+// stop does the work of Deactivate for callers that hold the lifecycle lock.
+func (m *Manager) stop(pluginID string) {
 	m.mu.Lock()
 	proc, ok := m.running[pluginID]
 	if ok {

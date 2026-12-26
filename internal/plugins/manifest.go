@@ -45,6 +45,14 @@ type PostTypeDef struct {
 	RewriteSlug string `json:"rewrite_slug"`
 }
 
+// rewriteBase returns the first URL segment of the post type's permalinks.
+func (pt PostTypeDef) rewriteBase() string {
+	if pt.RewriteSlug != "" {
+		return pt.RewriteSlug
+	}
+	return pt.Slug
+}
+
 type TaxonomyDef struct {
 	Slug         string   `json:"slug"`
 	Label        string   `json:"label"`
@@ -91,7 +99,8 @@ func ParseManifest(dir string) (*Manifest, error) {
 
 // Validate checks required fields, ID syntax, and CMS version compatibility.
 func (m *Manifest) Validate() error {
-	if strings.TrimSpace(m.ID) == "" || strings.ContainsAny(m.ID, `/\ `) {
+	// The ID names the plugin's directory, so it must not be "." or ".." or hidden from discovery.
+	if m.ID == "" || strings.HasPrefix(m.ID, ".") || strings.ContainsAny(m.ID, `/\ `) {
 		return errors.New("manifest: invalid or empty plugin id")
 	}
 	if strings.TrimSpace(m.Name) == "" {
@@ -113,11 +122,10 @@ func (m *Manifest) ExecutablePath() (string, error) {
 	if !ok || rel == "" {
 		return "", fmt.Errorf("plugin %s has no executable for platform %s", m.ID, platform)
 	}
-	clean := filepath.Clean(rel)
-	if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
+	if !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("plugin %s executable path %q escapes plugin directory", m.ID, rel)
 	}
-	full := filepath.Join(m.Dir, clean)
+	full := filepath.Join(m.Dir, rel)
 	info, err := os.Stat(full)
 	if err != nil {
 		return "", fmt.Errorf("plugin %s binary missing: %w", m.ID, err)
@@ -136,6 +144,17 @@ func (m *Manifest) ExecutablePath() (string, error) {
 		}
 	}
 	return full, nil
+}
+
+// Map returns the manifest as generic JSON for storage.
+func (m *Manifest) Map() (map[string]any, error) {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	err = json.Unmarshal(raw, &out)
+	return out, err
 }
 
 // PermissionSet converts Permissions into a fast lookup map.

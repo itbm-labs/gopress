@@ -14,9 +14,9 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/events"
 	"github.com/itbm-labs/gopress/internal/multisite"
-	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 )
 
@@ -37,7 +37,7 @@ func (f *Register) Rules() validation.Rules {
 }
 
 func Create(r *web.Request) *web.Response {
-	site := multisite.MustFromContext(r)
+	site := multisite.Current(r)
 	if !site.RegistrationEnabled {
 		return web.Abort(http.StatusForbidden)
 	}
@@ -45,7 +45,7 @@ func Create(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
-	site := multisite.MustFromContext(r)
+	site := multisite.Current(r)
 	if !site.RegistrationEnabled {
 		return web.Abort(http.StatusForbidden)
 	}
@@ -55,10 +55,15 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	username := strings.TrimSpace(form.Username)
-	if username == "" {
+	var username string
+	if strings.TrimSpace(form.Username) == "" {
 		localPart, _, _ := strings.Cut(form.Email, "@")
-		username = permalinks.Slugify(localPart)
+		username, err = actions.GenerateUsername(r, localPart)
+	} else {
+		username, err = actions.ClaimUsername(r, form.Username)
+	}
+	if err != nil {
+		return web.Fail(err)
 	}
 	hashed, err := hash.Make(r, form.Password)
 	if err != nil {

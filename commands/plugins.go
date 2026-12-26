@@ -3,6 +3,7 @@ package commands
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,10 +13,10 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
-	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/plugins"
 	"github.com/itbm-labs/gopress/models"
@@ -181,35 +182,9 @@ func (cmd *PluginActivate) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 
-	now := date.Now(ctx)
-	rec, err := model.Query[models.PluginRecord]().
-		WhereEq("site_id", site.ID).
-		WhereEq("plugin_id", pluginID).
-		First(ctx)
-	if err != nil {
-		rec = models.PluginRecord{
-			SiteID:      site.ID,
-			PluginID:    mf.ID,
-			Name:        mf.Name,
-			Version:     mf.Version,
-			Active:      true,
-			Settings:    db.JSON[map[string]any]{V: map[string]any{}},
-			ActivatedAt: &now,
-		}
-		if err := model.Create(ctx, &rec); err != nil {
-			return err
-		}
-	} else {
-		rec.Name = mf.Name
-		rec.Version = mf.Version
-		rec.Active = true
-		rec.ActivatedAt = &now
-		if err := model.Save(ctx, &rec); err != nil {
-			return err
-		}
+	if err := actions.RecordPluginActivation(ctx, site.ID, mf); err != nil {
+		return err
 	}
-
-	_ = options.PurgePageCache(ctx, site.ID)
 	c.Successf("Activated plugin %s (%s v%s) on site %d (%s).", mf.ID, mf.Name, mf.Version, site.ID, site.Name)
 	return nil
 }
@@ -253,6 +228,9 @@ func (cmd *PluginDeactivate) Run(ctx context.Context, c *console.Console) error 
 	return nil
 }
 
+// maxPluginFileSize limits one unpacked file, as protection against zip bombs.
+const maxPluginFileSize = 256 << 20
+
 func extractZipSafe(zipPath, destDir string) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -260,12 +238,11 @@ func extractZipSafe(zipPath, destDir string) error {
 	}
 	defer r.Close()
 
-	cleanDest := filepath.Clean(destDir) + string(filepath.Separator)
 	for _, f := range r.File {
-		target := filepath.Join(destDir, f.Name)
-		if !strings.HasPrefix(filepath.Clean(target)+string(filepath.Separator), cleanDest) && filepath.Clean(target) != filepath.Clean(destDir) {
+		if !filepath.IsLocal(f.Name) {
 			return fmt.Errorf("illegal path in zip archive: %s", f.Name)
 		}
+		target := filepath.Join(destDir, f.Name)
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
@@ -275,27 +252,38 @@ func extractZipSafe(zipPath, destDir string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		rc, err := f.Open()
-		if err != nil {
+		if err := extractZipEntry(f, target); err != nil {
 			return err
-		}
-		mode := f.Mode()
-		if mode == 0 {
-			mode = 0o644
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, 256<<20))
-		rc.Close()
-		out.Close()
-		if copyErr != nil {
-			return copyErr
 		}
 	}
 	return nil
+}
+
+func extractZipEntry(f *zip.File, target string) error {
+	in, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if f.UncompressedSize64 > maxPluginFileSize {
+		return fmt.Errorf("%s is larger than %d bytes", f.Name, maxPluginFileSize)
+	}
+	mode := f.Mode().Perm()
+	if mode == 0 {
+		mode = 0o644
+	}
+	return writeFile(target, io.LimitReader(in, maxPluginFileSize), mode)
+}
+
+// writeFile creates or replaces a file. It reports close errors, because some of them
+// mean that the data did not reach the disk.
+func writeFile(path string, src io.Reader, mode os.FileMode) error {
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, src)
+	return errors.Join(err, out.Close())
 }
 
 func locateManifestDir(root string) (string, error) {
@@ -339,12 +327,6 @@ func copyDir(src, dst string) error {
 			return err
 		}
 		defer in.Close()
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-		_, err = io.Copy(out, in)
-		return err
+		return writeFile(target, in, info.Mode())
 	})
 }

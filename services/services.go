@@ -33,8 +33,8 @@ func New(env *config.Env, app *laravel.App) Services {
 	filterTimeout := parseDuration(env.String("GOPRESS_PLUGIN_FILTER_TIMEOUT", "1500ms"), 1500*time.Millisecond)
 
 	logger := slog.Default()
-	themeEngine := themes.NewEngine(themesDir, resources.ThemeFallbacks)
 	dispatcher := plugins.NewDispatcher(logger, blockTimeout, filterTimeout)
+	themeEngine := themes.NewEngine(themesDir, resources.ThemeFallbacks, dispatcher.RewriteSlug)
 	hostServer := plugins.NewHostServer(app.Context(context.Background()), plugins.DBHostBackend{})
 	pluginManager := plugins.NewManager(pluginsDir, logger, dispatcher, hostServer)
 
@@ -53,9 +53,6 @@ func From(ctx context.Context) *Services {
 }
 
 func parseDuration(raw string, fallback time.Duration) time.Duration {
-	if raw == "" {
-		return fallback
-	}
 	if d, err := time.ParseDuration(raw); err == nil {
 		return d
 	}

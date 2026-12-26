@@ -218,7 +218,8 @@ export interface ThemeJSON {
     parent?: string;
     settings?: {
         colors?: Record<string, string>;
-        fonts?: Record<string, string>;
+        typography?: Record<string, string>;
+        spacing?: Record<string, string>;
         layout?: Record<string, string>;
     };
 }

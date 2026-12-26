@@ -19,20 +19,13 @@ import (
 	"github.com/itbm-labs/gopress/services"
 )
 
-func activeSite(ctx context.Context) models.Site {
-	if s, ok := multisite.FromContext(ctx); ok && s.ID > 0 {
-		return s
-	}
-	s, _ := model.Query[models.Site]().OrderByDesc("is_primary").OrderBy("id").First(ctx)
-	return s
-}
-
 // Dashboard renders /admin with instant first paint and inertia.Defer widgets for analytics & health.
 func Dashboard(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.AccessAdmin()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
+	seesContent := models.CurrentUser(r).Can(models.CapEditPosts)
 
 	return inertia.Render("Admin/Dashboard", inertia.Props{
 		"site": site,
@@ -56,6 +49,9 @@ func Dashboard(r *web.Request) *web.Response {
 			}, nil
 		}),
 		"recentPosts": inertia.Defer(func(ctx context.Context) ([]models.Post, error) {
+			if !seesContent {
+				return []models.Post{}, nil
+			}
 			return model.Query[models.Post]().
 				WhereEq("site_id", site.ID).
 				WhereIn("post_type", []string{"post", "page"}).
@@ -66,6 +62,9 @@ func Dashboard(r *web.Request) *web.Response {
 				Get(ctx)
 		}),
 		"recentComments": inertia.Defer(func(ctx context.Context) ([]models.Comment, error) {
+			if !seesContent {
+				return []models.Comment{}, nil
+			}
 			return model.Query[models.Comment]().
 				WhereEq("site_id", site.ID).
 				With("post").

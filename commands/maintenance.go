@@ -142,7 +142,6 @@ func (cmd *SearchReplace) Run(ctx context.Context, c *console.Console) error {
 	if !cmd.dryRun {
 		for sid := range affectedSites {
 			_ = options.FlushSite(ctx, sid)
-			_ = options.PurgePageCache(ctx, sid)
 		}
 	}
 
@@ -206,7 +205,6 @@ func (cmd *CacheFlush) Flags(flags *flag.FlagSet) {
 func (cmd *CacheFlush) Run(ctx context.Context, c *console.Console) error {
 	if cmd.siteID > 0 {
 		_ = options.FlushSite(ctx, cmd.siteID)
-		_ = options.PurgePageCache(ctx, cmd.siteID)
 		services.From(ctx).Themes.ClearCache()
 		c.Successf("Flushed caches for site %d.", cmd.siteID)
 		return nil
@@ -215,7 +213,6 @@ func (cmd *CacheFlush) Run(ctx context.Context, c *console.Console) error {
 	sites, _ := model.Query[models.Site]().Get(ctx)
 	for _, s := range sites {
 		_ = options.FlushSite(ctx, s.ID)
-		_ = options.PurgePageCache(ctx, s.ID)
 	}
 	services.From(ctx).Themes.ClearCache()
 	_ = cache.Flush(ctx)

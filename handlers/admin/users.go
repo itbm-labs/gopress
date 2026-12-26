@@ -17,7 +17,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/itbm-labs/gopress/internal/permalinks"
+	"github.com/itbm-labs/gopress/actions"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/mails"
 	"github.com/itbm-labs/gopress/models"
 )
@@ -54,7 +55,7 @@ type StoreUserForm struct {
 func (f *StoreUserForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
-		rule.Field(&f.Username, rule.Required, rule.Max(60), model.Unique[models.User]()),
+		rule.Field(&f.Username, rule.Required, rule.Max(60)),
 		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(191), model.Unique[models.User]()),
 		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password),
 		rule.Field(&f.Role, rule.Required, rule.In(models.AllRoles...)),
@@ -73,6 +74,10 @@ func UsersStore(r *web.Request) *web.Response {
 	if form.Role == models.RoleSuperAdmin && !actor.IsSuperAdmin() {
 		return web.Invalid("role", "Only a Super Admin can grant the super_admin role.")
 	}
+	username, err := actions.ClaimUsername(r, form.Username)
+	if err != nil {
+		return web.Fail(err)
+	}
 
 	pwHash, err := hash.Make(r, form.Password)
 	if err != nil {
@@ -80,7 +85,7 @@ func UsersStore(r *web.Request) *web.Response {
 	}
 	user := models.User{
 		Name:         form.Name,
-		Username:     permalinks.Slugify(form.Username),
+		Username:     username,
 		Email:        form.Email,
 		Password:     pwHash,
 		Role:         form.Role,
@@ -91,7 +96,7 @@ func UsersStore(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	site := activeSite(r)
+	site := multisite.Current(r)
 	_ = mail.To(mail.Addr(user.Email)).Send(r, mails.UserInvitation{
 		SiteName: site.Name,
 		Name:     user.Name,
@@ -116,9 +121,6 @@ func (f *UpdateUserForm) Rules() validation.Rules {
 }
 
 func UsersUpdate(r *web.Request) *web.Response {
-	if err := auth.Authorize(r, models.ManageUsers()); err != nil {
-		return web.Fail(err)
-	}
 	id, err := r.PathInt("user")
 	if err != nil {
 		return web.Fail(err)
@@ -131,14 +133,14 @@ func UsersUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if form.Role == models.RoleSuperAdmin && !models.CurrentUser(r).IsSuperAdmin() {
-		return web.Invalid("role", "Only a Super Admin can assign super_admin.")
+	if err := auth.Authorize(r, models.UpdateUser(&target, form.Role)); err != nil {
+		return web.Fail(err)
 	}
-	target.Role = form.Role
-	if strings.TrimSpace(form.Name) != "" {
-		target.Name = form.Name
+	values := db.Values{"role": form.Role}
+	if name := strings.TrimSpace(form.Name); name != "" {
+		values["name"] = name
 	}
-	if err := model.Save(r, &target); err != nil {
+	if err := model.Update(r, &target, values); err != nil {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "toast", "User updated.")

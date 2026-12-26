@@ -15,7 +15,7 @@
 - **WordPress Permalinks & Canonical SEO**: Pretty permalinks (`/%postname%/`, `/%year%/%monthnum%/%day%/%postname%/`, numeric, plain, and CPT rewrite bases), automatic `301` canonical redirects on historical slugs (`_old_slugs`) and `?p=<id>` queries, JSON-LD (`Article`, `WebSite`), RSS 2.0, Atom 1.0, chunked 2,000-URL XML sitemaps (`/sitemap.xml`, `/sitemap-post-1.xml`), and editable `/robots.txt`.
 - **WordPress RBAC & Application Passwords**: Built-in role hierarchy (`super_admin`, `administrator`, `editor`, `author`, `contributor`, `subscriber`), capability policies, and SHA-256 hashed Bearer Application Passwords (`gp_...`) for headless clients.
 - **Headless REST API (`/api/v1`) & Webhooks**: Complete JSON API with public reads, Bearer-authenticated CRUD, `PATCH` partial updates preserving omitted fields (`validation.Sometimes[T]`), and HMAC-SHA256 signed outgoing webhooks.
-- **Durable Workflows & Async Jobs**: Built-in `PublishScheduledPost` (multi-day durable sleep), `EditorialApproval` (human-in-the-loop approve/reject), `GDPRPrivacyWorkflow` (ZIP export & comment anonymization), and `ProcessMediaAttachment` (EXIF stripping, dominant color extraction, and Catmull-Rom thumbnails).
+- **Durable Workflows & Async Jobs**: Built-in `PublishScheduledPost` (multi-day durable sleep), `EditorialApproval` (human-in-the-loop approve/reject), `GDPRPrivacyWorkflow` (ZIP export & comment anonymization), and `ProcessMediaAttachment` (dominant color extraction and Catmull-Rom thumbnails without EXIF metadata).
 - **Native Multisite (`/network/admin`)**: Host and subdirectory-path tenant routing (`Site` context isolation across posts, media storage prefixes, options, themes, and page caches).
 - **WordPress WXR 1.2 Migration & Built-In CLI**: Streaming WXR 1.2 XML import/export and 14 compiled WP-CLI-equivalent subcommands (`user:create`, `site:create`, `theme:activate`, `plugin:*`, `search-replace`, `cache:flush`, `import:wxr`, `export:wxr`, `health:check`).
 - **Multi-Database Support**: Portable schema migrations supporting **PostgreSQL**, **MySQL / MariaDB**, and **SQLite**.
@@ -75,13 +75,13 @@ GoPress ships with a runnable example plugin in [`examples/plugins/hello-banner`
 
 ```bash
 # Build the plugin binary alongside its manifest.json
-mkdir -p plugins/com.gopress.hello-banner
-cp examples/plugins/hello-banner/manifest.json plugins/com.gopress.hello-banner/
-go build -o plugins/com.gopress.hello-banner/hello-banner ./examples/plugins/hello-banner
+mkdir -p plugins/gopress.hello-banner
+cp examples/plugins/hello-banner/manifest.json plugins/gopress.hello-banner/
+go build -o "plugins/gopress.hello-banner/bin/hello-banner-$(go env GOOS)-$(go env GOARCH)" ./examples/plugins/hello-banner
 
 # Activate via CLI or from /admin/plugins (zero server restart required)
 go run . plugin:list
-go run . plugin:activate com.gopress.hello-banner
+go run . plugin:activate gopress.hello-banner
 ```
 
 See [docs/plugins.md](docs/plugins.md) for the complete Plugin SDK & gRPC protocol guide.

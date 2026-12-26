@@ -1,11 +1,7 @@
 package admin
 
 import (
-	"encoding/json"
-	"errors"
-
 	"go.laravel.com/auth"
-	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/inertia"
@@ -14,6 +10,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/events"
 	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/options"
@@ -25,7 +22,7 @@ func ThemesIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.SwitchThemes()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	installed, err := services.From(r).Themes.ListThemes()
 	if err != nil {
 		return web.Fail(err)
@@ -57,20 +54,17 @@ func ThemesActivate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if _, err := services.From(r).Themes.LoadTheme(form.Slug); err != nil {
+	theme, err := services.From(r).Themes.LoadTheme(form.Slug)
+	if err != nil {
 		return web.Invalid("slug", "Theme not found on disk: "+form.Slug)
 	}
 
-	site := activeSite(r)
-	site.ActiveTheme = form.Slug
-	if err := model.Save(r, &site); err != nil {
+	site := multisite.Current(r)
+	if err := actions.ActivateTheme(r, &site, theme); err != nil {
 		return web.Fail(err)
 	}
-	services.From(r).Themes.ClearCache()
-	_ = multisite.InvalidateSitesCache(r)
-	_ = options.PurgePageCache(r, site.ID)
 
-	inertia.Flash(r, "toast", "Theme activated: "+form.Slug)
+	inertia.Flash(r, "toast", "Theme activated: "+theme.Name)
 	return web.Redirect("/admin/themes")
 }
 
@@ -88,7 +82,7 @@ func ThemesCustomize(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	site := activeSite(r)
+	site := multisite.Current(r)
 	site.Settings.V.ThemeOverrides = form.Overrides
 	site.Settings.V.CustomCSS = form.CustomCSS
 	if err := model.Save(r, &site); err != nil {
@@ -105,7 +99,7 @@ func PluginsIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManagePlugins()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	mgr := services.From(r).Plugins
 	discovered, _ := mgr.Discover()
 	records, _ := model.Query[models.PluginRecord]().WhereEq("site_id", site.ID).Get(r)
@@ -158,51 +152,16 @@ func PluginsActivate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 
 	manifest, err := services.From(r).Plugins.Activate(r, form.PluginID)
 	if err != nil {
 		return web.Invalid("plugin_id", err.Error())
 	}
 
-	now := date.Now(r)
-	manifestMap := map[string]any{}
-	rawManifest, _ := json.Marshal(manifest)
-	_ = json.Unmarshal(rawManifest, &manifestMap)
-
-	rec, err := model.Query[models.PluginRecord]().
-		WhereEq("site_id", site.ID).
-		WhereEq("plugin_id", manifest.ID).
-		First(r)
-	if err != nil {
-		var notFound *db.NotFoundError
-		if !errors.As(err, &notFound) {
-			return web.Fail(err)
-		}
-		rec = models.PluginRecord{
-			SiteID:      site.ID,
-			PluginID:    manifest.ID,
-			Name:        manifest.Name,
-			Version:     manifest.Version,
-			Active:      true,
-			Manifest:    db.JSON[map[string]any]{V: manifestMap},
-			Settings:    db.JSON[map[string]any]{V: map[string]any{}},
-			ActivatedAt: &now,
-		}
-		if err := model.Create(r, &rec); err != nil {
-			return web.Fail(err)
-		}
-	} else {
-		rec.Active = true
-		rec.Version = manifest.Version
-		rec.Manifest = db.JSON[map[string]any]{V: manifestMap}
-		rec.ActivatedAt = &now
-		if err := model.Save(r, &rec); err != nil {
-			return web.Fail(err)
-		}
+	if err := actions.RecordPluginActivation(r, site.ID, manifest); err != nil {
+		return web.Fail(err)
 	}
-
-	_ = options.PurgePageCache(r, site.ID)
 	_ = event.Dispatch(r, events.PluginStateChanged{SiteID: site.ID, PluginID: manifest.ID, Active: true})
 
 	inertia.Flash(r, "toast", "Plugin activated: "+manifest.Name)
@@ -217,7 +176,7 @@ func PluginsDeactivate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 
 	services.From(r).Plugins.Deactivate(form.PluginID)
 	_, _ = db.Table("plugins").

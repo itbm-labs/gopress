@@ -91,6 +91,17 @@ func ManageUsers() auth.Ability[User] {
 	return RequireCapability(CapEditUsers)
 }
 
+// UpdateUser allows user managers to edit an account. Only a Super Admin may edit
+// another Super Admin or grant that role.
+func UpdateUser(target *User, role Role) auth.Ability[User] {
+	return func(_ context.Context, user *User) error {
+		if (target.IsSuperAdmin() || role == RoleSuperAdmin) && !user.IsSuperAdmin() {
+			return auth.Deny("Only a Super Admin can change a Super Admin or grant that role.")
+		}
+		return auth.Allow(user.Can(CapEditUsers))
+	}
+}
+
 func DeleteUser(target *User) auth.Ability[User] {
 	return func(_ context.Context, user *User) error {
 		if user.ID == target.ID {

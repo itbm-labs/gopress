@@ -81,7 +81,7 @@ Powered by Laravel Go's durable workflow engine and queue workers:
 - **`PublishScheduledPost`**: Persists a durable `SleepUntil(PublishAt)` across restarts and deploys, then verifies the post is still `future` before publishing, dispatching `PostPublished`, and purging caches.
 - **`EditorialApproval`**: Suspends on a typed `workflow.Token[ApprovalDecision]` (`WaitWithin`) until an Editor or Admin approves (publishes) or rejects (returns to draft) from the Block Editor.
 - **`GDPRPrivacyWorkflow`**: Builds a personal-data ZIP archive on local storage and emails a download notification (`export`), or anonymizes user comments to `Anonymous` / `erased@anonymous.invalid` (`erase`).
-- **`ProcessMediaAttachment`**: Strips image EXIF metadata, extracts a dominant hex color, and generates responsive `thumbnail`, `medium`, and `large` variants using `golang.org/x/image/draw.CatmullRom`.
+- **`ProcessMediaAttachment`**: Extracts a dominant hex color and generates responsive `thumbnail`, `medium`, and `large` variants, without EXIF metadata, using `golang.org/x/image/draw.CatmullRom`.
 - **`DispatchPluginEvent`**: Fans CMS events out to active gRPC plugins and HMAC-SHA256 signed outgoing webhooks.
 - **`PurgeTrashedPosts`**: Scheduled daily at 03:00 UTC (`commands/schedule.go`) to permanently delete trashed posts older than 30 days.
 

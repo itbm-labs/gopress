@@ -7,9 +7,8 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
-	"go.laravel.com/model"
 
-	"github.com/itbm-labs/gopress/internal/options"
+	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/services"
 )
 
@@ -81,18 +80,14 @@ func (cmd *ThemeActivate) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 	slug := c.Args[0]
-	svc := services.From(ctx)
-	theme, err := svc.Themes.LoadTheme(slug)
+	theme, err := services.From(ctx).Themes.LoadTheme(slug)
 	if err != nil {
 		return fmt.Errorf("theme %q not found: %w", slug, err)
 	}
 
-	site.ActiveTheme = theme.Slug
-	if err := model.Save(ctx, &site); err != nil {
+	if err := actions.ActivateTheme(ctx, &site, theme); err != nil {
 		return err
 	}
-	svc.Themes.ClearCache()
-	_ = options.PurgePageCache(ctx, site.ID)
 
 	c.Successf("Activated theme %s (%s v%s) on site %d (%s).", theme.Slug, theme.Name, theme.Version, site.ID, site.Name)
 	return nil

@@ -12,6 +12,8 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"github.com/itbm-labs/gopress/actions"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 )
@@ -34,13 +36,11 @@ func (*SiteList) Run(ctx context.Context, c *console.Console) error {
 
 	rows := make([][]string, 0, len(sites))
 	for _, s := range sites {
-		primary := ""
+		status := c.Paint(console.Info, "active")
 		if s.IsPrimary {
-			primary = c.Paint(console.Success, "primary")
+			status = c.Paint(console.Success, "primary")
 		} else if s.IsArchived {
-			primary = c.Paint(console.Warning, "archived")
-		} else {
-			primary = c.Paint(console.Info, "active")
+			status = c.Paint(console.Warning, "archived")
 		}
 		rows = append(rows, []string{
 			strconv.FormatInt(s.ID, 10),
@@ -48,7 +48,7 @@ func (*SiteList) Run(ctx context.Context, c *console.Console) error {
 			s.Path,
 			s.Name,
 			s.ActiveTheme,
-			primary,
+			status,
 		})
 	}
 	c.Table([]string{"ID", "Domain", "Path", "Name", "Theme", "Status"}, rows)
@@ -100,37 +100,15 @@ func (cmd *SiteCreate) Run(ctx context.Context, c *console.Console) error {
 		PermalinkStructure: permalinks.StructurePostName,
 		PostsPerPage:       10,
 		Timezone:           "UTC",
-		Locale:             "en_US",
+		Locale:             "en",
 		CommentsEnabled:    true,
 		IsPrimary:          cmd.primary,
 		StorageQuotaMB:     2048,
 		Settings:           db.JSON[models.SiteSettings]{V: models.SiteSettings{HomepageMode: "posts"}},
 	}
-	if err := model.Create(ctx, &site); err != nil {
+	if err := actions.CreateSite(ctx, &site); err != nil {
 		return err
 	}
-
-	// Provision default category & tag taxonomies for the new tenant.
-	cat := models.Taxonomy{
-		SiteID:       site.ID,
-		Slug:         "category",
-		Label:        "Categories",
-		Hierarchical: true,
-		Public:       true,
-		PostTypes:    db.JSON[[]string]{V: []string{"post"}},
-		RewriteSlug:  "category",
-	}
-	_ = model.Create(ctx, &cat)
-	tag := models.Taxonomy{
-		SiteID:       site.ID,
-		Slug:         "post_tag",
-		Label:        "Tags",
-		Hierarchical: false,
-		Public:       true,
-		PostTypes:    db.JSON[[]string]{V: []string{"post"}},
-		RewriteSlug:  "tag",
-	}
-	_ = model.Create(ctx, &tag)
 
 	c.Successf("Provisioned site #%d %s (%s%s) with theme %s.", site.ID, site.Name, site.Domain, site.Path, site.ActiveTheme)
 	return nil
@@ -140,7 +118,7 @@ func resolveSite(ctx context.Context, siteID int64) (models.Site, error) {
 	if siteID > 0 {
 		return model.Find[models.Site](ctx, siteID)
 	}
-	site, err := model.Query[models.Site]().OrderByDesc("is_primary").OrderBy("id").First(ctx)
+	site, err := multisite.Primary(ctx)
 	if err != nil {
 		return models.Site{}, fmt.Errorf("resolve default site: %w", err)
 	}

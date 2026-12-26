@@ -3,9 +3,9 @@ package commands
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 
 	laravel "go.laravel.com"
@@ -47,15 +47,7 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 	email := strings.ToLower(strings.TrimSpace(c.Args[1]))
 
 	role := models.Role(cmd.role)
-	validRoles := map[models.Role]bool{
-		models.RoleSuperAdmin:    true,
-		models.RoleAdministrator: true,
-		models.RoleEditor:        true,
-		models.RoleAuthor:        true,
-		models.RoleContributor:   true,
-		models.RoleSubscriber:    true,
-	}
-	if !validRoles[role] {
+	if !slices.Contains(models.AllRoles, role) {
 		return fmt.Errorf("invalid role %q", cmd.role)
 	}
 
@@ -67,9 +59,7 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 	plainPassword := cmd.password
 	generated := false
 	if plainPassword == "" {
-		buf := make([]byte, 12)
-		_, _ = rand.Read(buf)
-		plainPassword = hex.EncodeToString(buf)
+		plainPassword = rand.Text()
 		generated = true
 	}
 
@@ -84,7 +74,7 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 		Email:        email,
 		Password:     pwHash,
 		Role:         role,
-		Locale:       "en_US",
+		Locale:       "en",
 		Capabilities: db.JSON[[]string]{V: []string{}},
 	}
 	if err := model.Create(ctx, &u); err != nil {
@@ -97,7 +87,9 @@ func (cmd *UserCreate) Run(ctx context.Context, c *console.Console) error {
 			UserID: u.ID,
 			Role:   role,
 		}
-		_ = model.Create(ctx, &su)
+		if err := model.Create(ctx, &su); err != nil {
+			return fmt.Errorf("created user #%d, but not the site membership: %w", u.ID, err)
+		}
 	}
 
 	c.Successf("Created user #%d %s <%s> with role %s.", u.ID, u.Username, u.Email, u.Role)

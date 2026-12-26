@@ -2,8 +2,6 @@ package public
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -16,7 +14,6 @@ import (
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
-	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/search"
 	"go.laravel.com/validation"
@@ -24,9 +21,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/gopress/actions"
-	"github.com/itbm-labs/gopress/events"
 	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
-	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/permalinks"
@@ -39,7 +34,7 @@ import (
 // Home renders the front page (either static homepage or paginated blog index)
 // and also resolves plain permalinks (/?p=123 or /?page_id=45).
 func Home(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	if site.ID == 0 {
 		return web.HTML("<h1>GoPress</h1><p>No site configured yet. Run <code>./gopress migrate && ./gopress db:seed</code>.</p>")
 	}
@@ -50,8 +45,9 @@ func Home(r *web.Request) *web.Response {
 	}
 
 	// Serve anonymous full-page cache when visitor is a guest with no flash notice.
-	if models.CurrentUser(r) == nil && r.Session().Get("status") == nil {
-		if entry, ok := options.GetCachedPage(r, site.ID, r.URL.RequestURI()); ok {
+	cacheKey := homeCacheKey(r)
+	if cacheKey != "" {
+		if entry, ok := options.GetCachedPage(r, site.ID, cacheKey); ok {
 			return web.HTML(entry.HTML).
 				WithStatus(entry.Status).
 				WithHeader("X-GoPress-Cache", "HIT")
@@ -66,7 +62,8 @@ func Home(r *web.Request) *web.Response {
 			With("author", "terms", "featured_media").
 			Find(r, site.Settings.V.HomepagePostID)
 		if err == nil {
-			return renderSingle(r, site, page, themes.FrontPageCandidates())
+			candidates := append([]string{"front-page.html"}, themes.PageCandidates(page)...)
+			return renderSingle(r, site, page, candidates, cacheKey)
 		}
 	}
 
@@ -96,13 +93,13 @@ func Home(r *web.Request) *web.Response {
 	data.PrevURL = paginator.PreviousPageURL()
 	data.NextURL = paginator.NextPageURL()
 
-	return renderThemeResponse(r, site, themes.FrontPageCandidates(), data, http.StatusOK, true)
+	return renderThemeResponse(r, site, themes.FrontPageCandidates(), data, http.StatusOK, cacheKey)
 }
 
 // ResolvePermalink matches dynamic WordPress permalink structures, handles 301 canonical
 // redirects on old slugs or trailing-slash mismatches, or renders the theme's 404.html.
 func ResolvePermalink(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	if site.ID == 0 {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -118,8 +115,8 @@ func ResolvePermalink(r *web.Request) *web.Response {
 		return renderSitemapChunk(r, site, kind, pageNum)
 	}
 
-	cptBases := services.From(r).Dispatcher.CPTRewriteBases()
-	match, ok := permalinks.Match(site.PermalinkStructure, p, r.URL.Query(), cptBases)
+	disp := services.From(r).Dispatcher
+	match, ok := permalinks.Match(p, r.URL.Query(), disp.CPTRewriteBases())
 	if !ok {
 		return renderNotFound(r, site)
 	}
@@ -166,7 +163,7 @@ func ResolvePermalink(r *web.Request) *web.Response {
 		// Check historical slugs (_old_slugs) for automatic 301 canonical redirect.
 		if match.Slug != "" {
 			if moved, ok, _ := actions.FindPostByOldSlug(r, site.ID, match.Slug); ok {
-				canonical := permalinks.BuildURL(site.PermalinkStructure, moved, rewriteForCPT(cptBases, moved.PostType))
+				canonical := permalinks.BuildURL(site.PermalinkStructure, moved, disp.RewriteSlug(moved.PostType))
 				return web.Redirect(canonical).WithStatus(http.StatusMovedPermanently)
 			}
 		}
@@ -174,7 +171,7 @@ func ResolvePermalink(r *web.Request) *web.Response {
 	}
 
 	// Enforce canonical permalink redirect (e.g. missing trailing slash or ?p=id when pretty permalinks enabled).
-	canonical := permalinks.BuildURL(site.PermalinkStructure, post, rewriteForCPT(cptBases, post.PostType))
+	canonical := permalinks.BuildURL(site.PermalinkStructure, post, disp.RewriteSlug(post.PostType))
 	if permalinks.NeedsCanonicalRedirect(r.URL.Path, r.URL.RawQuery, canonical) {
 		return web.Redirect(canonical).WithStatus(http.StatusMovedPermanently)
 	}
@@ -185,10 +182,10 @@ func ResolvePermalink(r *web.Request) *web.Response {
 	} else {
 		candidates = themes.SingleCandidates(post)
 	}
-	return renderSingle(r, site, post, candidates)
+	return renderSingle(r, site, post, candidates, "")
 }
 
-func renderSingle(r *web.Request, site models.Site, post models.Post, candidates []string) *web.Response {
+func renderSingle(r *web.Request, site models.Site, post models.Post, candidates []string, cacheKey string) *web.Response {
 	var userID int64
 	if u := models.CurrentUser(r); u != nil {
 		userID = u.ID
@@ -204,21 +201,20 @@ func renderSingle(r *web.Request, site models.Site, post models.Post, candidates
 		OrderBy("id").
 		Get(r)
 
-	cptBases := services.From(r).Dispatcher.CPTRewriteBases()
 	data := baseTemplateData(r, site)
-	data.Meta = seo.BuildPostMeta(r.Root(), site, post, rewriteForCPT(cptBases, post.PostType))
+	data.Meta = seo.BuildPostMeta(r.Root(), site, post, services.From(r).Dispatcher.RewriteSlug(post.PostType))
 	data.Post = &post
 	data.RenderedHTML = template.HTML(renderedHTML)
 	data.Comments = models.BuildCommentTree(approvedComments)
 	data.PluginCSS = pluginCSS
 	data.PluginJS = pluginJS
 
-	return renderThemeResponse(r, site, candidates, data, http.StatusOK, true)
+	return renderThemeResponse(r, site, candidates, data, http.StatusOK, cacheKey)
 }
 
 // TaxonomyArchive renders category, tag, and custom taxonomy archive pages.
 func TaxonomyArchive(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	taxSlug := r.PathValue("taxonomy")
 	if taxSlug == "" {
 		if strings.HasPrefix(r.URL.Path, "/tag/") {
@@ -273,12 +269,12 @@ func TaxonomyArchive(r *web.Request) *web.Response {
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, term.Name, term.Description, r.URL.Path)
 	data.Posts = posts
 
-	return renderThemeResponse(r, site, themes.TaxonomyCandidates(tax.Slug, term.Slug), data, http.StatusOK, true)
+	return renderThemeResponse(r, site, themes.TaxonomyCandidates(tax.Slug, term.Slug), data, http.StatusOK, "")
 }
 
 // AuthorArchive renders all published posts by a specific author username.
 func AuthorArchive(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	username := r.PathValue("username")
 
 	author, err := model.Query[models.User]().WhereEq("username", username).First(r)
@@ -308,12 +304,12 @@ func AuthorArchive(r *web.Request) *web.Response {
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, author.Name, desc, r.URL.Path)
 	data.Posts = posts
 
-	return renderThemeResponse(r, site, themes.AuthorCandidates(author.Username), data, http.StatusOK, true)
+	return renderThemeResponse(r, site, themes.AuthorCandidates(author.Username), data, http.StatusOK, "")
 }
 
-// DateArchive renders year/month/day archives.
+// DateArchive renders year and month archives.
 func DateArchive(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	yearStr := r.PathValue("year")
 	year, err := strconv.Atoi(yearStr)
 	if err != nil {
@@ -344,12 +340,12 @@ func DateArchive(r *web.Request) *web.Response {
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, title, site.Tagline, r.URL.Path)
 	data.Posts = posts
 
-	return renderThemeResponse(r, site, themes.DateArchiveCandidates(), data, http.StatusOK, true)
+	return renderThemeResponse(r, site, themes.DateArchiveCandidates(), data, http.StatusOK, "")
 }
 
 // Search executes full-text search via Laravel Go's search engine and the search.query plugin filter hook.
 func Search(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var queryParams struct {
 		Q string `json:"q"`
 	}
@@ -386,12 +382,12 @@ func Search(r *web.Request) *web.Response {
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, "Search: "+term, site.Tagline, r.URL.Path)
 	data.Posts = posts
 
-	return renderThemeResponse(r, site, themes.SearchCandidates(), data, http.StatusOK, false)
+	return renderThemeResponse(r, site, themes.SearchCandidates(), data, http.StatusOK, "")
 }
 
 // RSSFeed serves the site's RSS 2.0 XML syndication feed at /feed.
 func RSSFeed(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	posts, err := model.Query[models.Post]().
 		WhereEq("site_id", site.ID).
 		WhereEq("post_type", "post").
@@ -413,7 +409,7 @@ func RSSFeed(r *web.Request) *web.Response {
 
 // AtomFeed serves the site's Atom 1.0 XML feed at /feed/atom.
 func AtomFeed(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	posts, err := model.Query[models.Post]().
 		WhereEq("site_id", site.ID).
 		WhereEq("post_type", "post").
@@ -434,7 +430,7 @@ func AtomFeed(r *web.Request) *web.Response {
 
 // SitemapIndex serves /sitemap.xml referencing chunked 2,000-URL sub-sitemaps.
 func SitemapIndex(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	postCount, _ := model.Query[models.Post]().WhereEq("site_id", site.ID).WhereEq("post_type", "post").WhereEq("status", models.PostStatusPublish).Count(r)
 	pageCount, _ := model.Query[models.Post]().WhereEq("site_id", site.ID).WhereEq("post_type", "page").WhereEq("status", models.PostStatusPublish).Count(r)
 	termCount, _ := model.Query[models.Term]().WhereEq("site_id", site.ID).Count(r)
@@ -452,7 +448,7 @@ func SitemapIndex(r *web.Request) *web.Response {
 
 // SitemapChunk serves /sitemaps/{kind}/{page} and /sitemap-{kind}-{page}.xml with up to 2,000 URLs per chunk.
 func SitemapChunk(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	kind := r.PathValue("kind")
 	pageNum, err := r.PathInt("page")
 	if err != nil || pageNum < 1 {
@@ -518,7 +514,7 @@ func renderSitemapChunk(r *web.Request, site models.Site, kind string, pageNum i
 		}
 		for _, p := range posts {
 			entries = append(entries, seo.SitemapEntry{
-				Loc:     base + permalinks.BuildURL(site.PermalinkStructure, p, ""),
+				Loc:     base + permalinks.BuildURL(site.PermalinkStructure, p, services.From(r).Dispatcher.RewriteSlug(p.PostType)),
 				LastMod: p.UpdatedAt,
 			})
 		}
@@ -533,7 +529,7 @@ func renderSitemapChunk(r *web.Request, site models.Site, kind string, pageNum i
 
 // RobotsTxt serves the site's editable robots.txt policy.
 func RobotsTxt(r *web.Request) *web.Response {
-	site := activeSite(r)
+	site := multisite.Current(r)
 	body := strings.TrimSpace(site.Settings.V.RobotsTxt)
 	if body == "" {
 		body = fmt.Sprintf("User-agent: *\nAllow: /\nDisallow: /admin/\nSitemap: %s/sitemap.xml\n", strings.TrimRight(r.Root(), "/"))
@@ -587,24 +583,14 @@ func (f *StoreComment) Rules() validation.Rules {
 }
 
 func PostComment(r *web.Request) *web.Response {
-	site := activeSite(r)
-	if !site.CommentsEnabled {
-		return web.Abort(http.StatusForbidden)
-	}
-
+	site := multisite.Current(r)
 	postID, err := r.PathInt("post")
 	if err != nil {
 		return web.Fail(err)
 	}
-	post, err := model.Query[models.Post]().
-		WhereEq("site_id", site.ID).
-		WhereEq("status", models.PostStatusPublish).
-		Find(r, postID)
+	post, err := actions.FindCommentablePost(r, site, postID)
 	if err != nil {
 		return web.Fail(err)
-	}
-	if post.CommentStatus != "open" {
-		return web.Abort(http.StatusForbidden)
 	}
 
 	form, err := r.Validate[StoreComment]()
@@ -612,76 +598,25 @@ func PostComment(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	status := models.CommentStatusApproved
-	if site.CommentModeration {
-		status = models.CommentStatusPending
-	}
-	if u := models.CurrentUser(r); u != nil && u.Can(models.CapModerateComments) {
-		status = models.CommentStatusApproved
-	}
-
-	// Run comment.spam_check plugin filter hook.
-	spamCheckIn, _ := json.Marshal(map[string]any{
-		"author_name":  form.AuthorName,
-		"author_email": form.AuthorEmail,
-		"content":      form.Content,
-		"ip":           r.IP(),
-		"status":       string(status),
-	})
-	spamCheckOut := services.From(r).Dispatcher.ApplyFilterChain(r, &pb.RequestContext{
-		SiteId:      strconv.FormatInt(site.ID, 10),
-		Locale:      site.Locale,
-		CurrentPath: r.URL.Path,
-	}, "comment.spam_check", spamCheckIn)
-	var spamVerdict struct {
-		Status string `json:"status"`
-		Spam   bool   `json:"spam"`
-	}
-	if json.Unmarshal(spamCheckOut, &spamVerdict) == nil {
-		if spamVerdict.Spam || spamVerdict.Status == "spam" {
-			status = models.CommentStatusSpam
-		}
-	}
-
-	var userID *int64
-	if u := models.CurrentUser(r); u != nil {
-		id := u.ID
-		userID = &id
-	}
-
-	comment := models.Comment{
-		SiteID:      site.ID,
-		PostID:      post.ID,
+	comment, err := actions.SubmitComment(r, site, post, models.CurrentUser(r), actions.CommentInput{
 		ParentID:    form.ParentID,
-		UserID:      userID,
 		AuthorName:  form.AuthorName,
 		AuthorEmail: form.AuthorEmail,
 		AuthorURL:   form.AuthorURL,
 		AuthorIP:    r.IP(),
-		UserAgent:   truncateStr(r.Header.Get("User-Agent"), 250),
-		Content:     blocks.SanitizeCommentHTML(form.Content),
-		Status:      status,
-		Meta:        db.JSON[map[string]any]{V: map[string]any{}},
-	}
-	if err := model.Create(r, &comment); err != nil {
+		UserAgent:   r.UserAgent(),
+		Content:     form.Content,
+		Path:        r.URL.Path,
+	})
+	if err != nil {
 		return web.Fail(err)
 	}
-	_ = actions.RefreshPostCommentCount(r, post.ID)
 
-	_ = event.Dispatch(r, events.CommentPosted{
-		SiteID:      site.ID,
-		PostID:      post.ID,
-		CommentID:   comment.ID,
-		AuthorName:  comment.AuthorName,
-		AuthorEmail: comment.AuthorEmail,
-		Status:      string(comment.Status),
-	})
-
-	notice := "Your comment has been published."
-	if status == models.CommentStatusPending {
-		notice = "Your comment is awaiting moderation."
+	notice := "Your comment is awaiting moderation."
+	if comment.Status == models.CommentStatusApproved {
+		notice = "Your comment has been published."
 	}
-	return web.Redirect(permalinks.BuildURL(site.PermalinkStructure, post, "")+"#comments").
+	return web.Redirect(permalinks.BuildURL(site.PermalinkStructure, post, services.From(r).Dispatcher.RewriteSlug(post.PostType))+"#comments").
 		With("status", notice)
 }
 
@@ -689,10 +624,27 @@ func renderNotFound(r *web.Request, site models.Site) *web.Response {
 	data := baseTemplateData(r, site)
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, "Page Not Found", "The requested page could not be found.", r.URL.Path)
 	data.Meta.Robots = "noindex, follow"
-	return renderThemeResponse(r, site, themes.NotFoundCandidates(), data, http.StatusNotFound, false)
+	return renderThemeResponse(r, site, themes.NotFoundCandidates(), data, http.StatusNotFound, "")
 }
 
-func renderThemeResponse(r *web.Request, site models.Site, candidates []string, data themes.TemplateData, status int, cacheable bool) *web.Response {
+// homeCacheKey returns the key of the shared copy of the homepage, or "" when this
+// visitor needs a page of their own. Query strings other than the page number are not
+// cached, so that visitors cannot fill the cache with copies of the same page.
+func homeCacheKey(r *web.Request) string {
+	if models.CurrentUser(r) != nil || r.Session().Get("status") != nil {
+		return ""
+	}
+	for name := range r.URL.Query() {
+		if name != "page" {
+			return ""
+		}
+	}
+	return r.Root() + r.URL.RequestURI()
+}
+
+// renderThemeResponse renders the first matching template. It shares the result with
+// other visitors under cacheKey unless cacheKey is "".
+func renderThemeResponse(r *web.Request, site models.Site, candidates []string, data themes.TemplateData, status int, cacheKey string) *web.Response {
 	themeSlug := site.ActiveTheme
 	if themeSlug == "" {
 		themeSlug = services.From(r).DefaultTheme
@@ -702,8 +654,9 @@ func renderThemeResponse(r *web.Request, site models.Site, candidates []string, 
 		return web.Fail(err)
 	}
 
-	if cacheable && status == http.StatusOK && models.CurrentUser(r) == nil && data.FlashNotice == "" {
-		_ = options.PutCachedPage(r, site.ID, r.URL.RequestURI(), options.PageCacheEntry{
+	// A page that holds a CSRF token works only for the visitor it was rendered for.
+	if cacheKey != "" && !strings.Contains(htmlOut, data.CSRFToken) {
+		_ = options.PutCachedPage(r, site.ID, cacheKey, options.PageCacheEntry{
 			HTML:        htmlOut,
 			ContentType: "text/html; charset=utf-8",
 			Status:      status,
@@ -741,35 +694,4 @@ func loadMenusByLocation(ctx context.Context, siteID int64) map[string][]models.
 		}
 	}
 	return out
-}
-
-func activeSite(ctx context.Context) models.Site {
-	if s, ok := multisite.FromContext(ctx); ok && s.ID > 0 {
-		return s
-	}
-	s, err := model.Query[models.Site]().OrderByDesc("is_primary").OrderBy("id").First(ctx)
-	if err != nil {
-		var notFound *db.NotFoundError
-		if errors.As(err, &notFound) {
-			return models.Site{}
-		}
-		return models.Site{}
-	}
-	return s
-}
-
-func rewriteForCPT(bases map[string]string, postType string) string {
-	for rw, pt := range bases {
-		if pt == postType {
-			return rw
-		}
-	}
-	return ""
-}
-
-func truncateStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen]
 }

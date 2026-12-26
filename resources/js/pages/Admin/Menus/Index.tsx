@@ -10,6 +10,11 @@ interface MenusIndexProps {
     locations: string[];
 }
 
+/** Returns the menus of the page that the server sent back. */
+function menusOf(page: { props: object }): Menu[] {
+    return (page.props as MenusIndexProps).menus;
+}
+
 export default function MenusIndex({ menus, pages, locations }: MenusIndexProps) {
     const [selectedId, setSelectedId] = useState<number | 'new'>(menus[0]?.id ?? 'new');
     const activeMenu = menus.find((m) => m.id === selectedId);
@@ -23,9 +28,10 @@ export default function MenusIndex({ menus, pages, locations }: MenusIndexProps)
     const [customLabel, setCustomLabel] = useState('');
     const [customURL, setCustomURL] = useState('');
 
-    const selectMenu = (id: number | 'new') => {
+    const selectMenu = (id: number | 'new', list = menus) => {
         setSelectedId(id);
-        const found = menus.find((m) => m.id === id);
+        const found = list.find((m) => m.id === id);
+        form.clearErrors();
         form.setData({
             name: found?.name ?? '',
             location: found?.location ?? 'primary',
@@ -81,7 +87,13 @@ export default function MenusIndex({ menus, pages, locations }: MenusIndexProps)
     const handleSave = (e: FormEvent) => {
         e.preventDefault();
         if (selectedId === 'new') {
-            form.post('/admin/menus');
+            form.post('/admin/menus', {
+                onSuccess: (page) => {
+                    const updated = menusOf(page);
+                    const created = updated.find((m) => !menus.some((old) => old.id === m.id));
+                    if (created) selectMenu(created.id, updated);
+                },
+            });
         } else {
             form.put(`/admin/menus/${selectedId}`);
         }
@@ -90,7 +102,12 @@ export default function MenusIndex({ menus, pages, locations }: MenusIndexProps)
     const handleDeleteMenu = () => {
         if (selectedId === 'new') return;
         if (!window.confirm('Delete this navigation menu?')) return;
-        router.delete(`/admin/menus/${selectedId}`);
+        router.delete(`/admin/menus/${selectedId}`, {
+            onSuccess: (page) => {
+                const updated = menusOf(page);
+                selectMenu(updated[0]?.id ?? 'new', updated);
+            },
+        });
     };
 
     return (
@@ -196,6 +213,7 @@ export default function MenusIndex({ menus, pages, locations }: MenusIndexProps)
                                 placeholder="Primary Header"
                                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
                             />
+                            {form.errors.name && <p className="mt-1 text-xs text-rose-600">{form.errors.name}</p>}
                         </div>
                         <div>
                             <label className="mb-1 block text-xs font-semibold text-slate-700">Theme Location</label>

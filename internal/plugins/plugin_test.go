@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
 	"github.com/itbm-labs/gopress/internal/plugins"
@@ -54,6 +57,10 @@ func (b *memoryHostBackend) QueryPosts(_ context.Context, _ int64, _, _ string, 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.posts, nil
+}
+
+func (b *memoryHostBackend) PostType(context.Context, int64, int64) (string, error) {
+	return "page", nil
 }
 
 func (b *memoryHostBackend) UpsertPost(_ context.Context, _ *pb.UpsertPostRequest) (string, error) {
@@ -212,5 +219,49 @@ func TestOutOfProcessGRPCPluginEndToEnd(t *testing.T) {
 	mgr.Deactivate("gopress.hello-banner")
 	if mgr.IsRunning("gopress.hello-banner") {
 		t.Fatal("expected plugin subprocess to stop after Deactivate")
+	}
+}
+
+func TestUnregisterRemovesPostTypes(t *testing.T) {
+	disp := plugins.NewDispatcher(nil, 0, 0)
+	disp.Register(&plugins.LoadedPlugin{ID: "shop", Manifest: &plugins.Manifest{
+		ID:        "shop",
+		PostTypes: []plugins.PostTypeDef{{Slug: "product", RewriteSlug: "store"}, {Slug: "brand"}},
+	}})
+	if disp.RewriteSlug("product") != "store" || disp.RewriteSlug("brand") != "brand" {
+		t.Fatalf("rewrite slugs = %q, %q", disp.RewriteSlug("product"), disp.RewriteSlug("brand"))
+	}
+	disp.Unregister("shop")
+	if types, bases := disp.PostTypes(), disp.CPTRewriteBases(); len(types) != 0 || len(bases) != 0 {
+		t.Fatalf("post types outlive their plugin: %v %v", types, bases)
+	}
+}
+
+func TestUpsertPostChecksTheStoredPostType(t *testing.T) {
+	srv := plugins.NewHostServer(context.Background(), newMemoryHostBackend())
+	srv.RegisterPlugin("shop", "secret", map[string]bool{"posts:write:product": true})
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(plugins.TokenMetadataKey, "secret"))
+	upsert := func(req *pb.UpsertPostRequest) error {
+		_, err := srv.UnaryAuthInterceptor(ctx, req, nil, func(ctx context.Context, _ any) (any, error) {
+			return srv.UpsertPost(ctx, req)
+		})
+		return err
+	}
+	if err := upsert(&pb.UpsertPostRequest{SiteId: "1", PostType: "product", Title: "New"}); err != nil {
+		t.Fatalf("create a permitted type: %v", err)
+	}
+	// The stored post is a page, so claiming that it is a product must not help.
+	err := upsert(&pb.UpsertPostRequest{SiteId: "1", Id: "5", PostType: "product", Title: "Changed"})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("update of a page = %v, want PermissionDenied", err)
+	}
+}
+
+func TestManifestIDCannotLeaveThePluginsDirectory(t *testing.T) {
+	for _, id := range []string{"", ".", "..", ".hidden", "a/b", `a\b`, "a b"} {
+		mf := plugins.Manifest{ID: id, Name: "Plugin", Version: "1.0.0"}
+		if mf.Validate() == nil {
+			t.Errorf("manifest id %q was accepted", id)
+		}
 	}
 }

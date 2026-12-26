@@ -9,6 +9,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"github.com/itbm-labs/gopress/actions"
+	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
@@ -18,7 +20,7 @@ func TaxonomiesIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageTaxonomies()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	taxonomies, err := model.Query[models.Taxonomy]().
 		WhereEq("site_id", site.ID).
 		With("terms").
@@ -43,7 +45,7 @@ type StoreTermForm struct {
 
 func (f *StoreTermForm) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.TaxonomyID, rule.Required, model.Exists[models.Taxonomy]()),
+		rule.Field(&f.TaxonomyID, rule.Required),
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
 		rule.Field(&f.Slug, rule.Max(120)),
 	)
@@ -57,27 +59,9 @@ func TermsStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
-	slug := form.Slug
-	if slug == "" {
-		slug = permalinks.Slugify(form.Name)
-	} else {
-		slug = permalinks.Slugify(slug)
-	}
-
-	term := models.Term{
-		SiteID:      site.ID,
-		TaxonomyID:  form.TaxonomyID,
-		ParentID:    form.ParentID,
-		Name:        form.Name,
-		Slug:        slug,
-		Description: form.Description,
-		Meta:        db.JSON[map[string]any]{V: map[string]any{}},
-	}
-	if err := model.Create(r, &term); err != nil {
+	if _, err := actions.CreateTerm(r, multisite.Current(r), actions.TermInput(form)); err != nil {
 		return web.Fail(err)
 	}
-	_ = options.PurgePageCache(r, site.ID)
 	inertia.Flash(r, "toast", "Term created.")
 	return web.Redirect("/admin/taxonomies")
 }
@@ -86,7 +70,7 @@ func TermsDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageTaxonomies()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("term")
 	if err != nil {
 		return web.Fail(err)
@@ -107,7 +91,7 @@ func MenusIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageMenus()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	menus, err := model.Query[models.Menu]().WhereEq("site_id", site.ID).OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
@@ -142,7 +126,7 @@ func MenusStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	menu := models.Menu{
 		SiteID:   site.ID,
 		Name:     form.Name,
@@ -162,7 +146,7 @@ func MenusUpdate(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageMenus()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("menu")
 	if err != nil {
 		return web.Fail(err)
@@ -190,7 +174,7 @@ func MenusDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageMenus()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("menu")
 	if err != nil {
 		return web.Fail(err)

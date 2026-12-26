@@ -28,7 +28,7 @@ func SettingsShow(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageSiteOptions()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	pages, _ := model.Query[models.Post]().WhereEq("site_id", site.ID).WhereEq("post_type", "page").WhereEq("status", models.PostStatusPublish).OrderBy("title").Get(r)
 	webhooks, _ := model.Query[models.Webhook]().WhereEq("site_id", site.ID).OrderByDesc("id").Get(r)
 	privacyReqs, _ := model.Query[models.PrivacyRequest]().WhereEq("site_id", site.ID).OrderByDesc("id").Limit(20).Get(r)
@@ -74,7 +74,7 @@ func SettingsUpdate(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	site := activeSite(r)
+	site := multisite.Current(r)
 	site.Name = form.Name
 	site.Tagline = form.Tagline
 	if form.Locale != "" {
@@ -136,7 +136,7 @@ func WebhooksStore(r *web.Request) *web.Response {
 	if len(evts) == 0 {
 		evts = []string{"post.published", "comment.created"}
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	wh := models.Webhook{
 		SiteID: site.ID,
 		Name:   form.Name,
@@ -156,7 +156,7 @@ func WebhooksDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageSiteOptions()); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	id, err := r.PathInt("webhook")
 	if err != nil {
 		return web.Fail(err)
@@ -190,7 +190,7 @@ func ImportWXRStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	storedPath, err := form.File.Store(r, storage.Use("local"), "imports")
 	if err != nil {
 		return web.Fail(err)
@@ -211,7 +211,7 @@ func ExportWXRDownload(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.RequireCapability(models.CapExport)); err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	doc, err := actions.ExportWXRDocument(r, site, r.Root())
 	if err != nil {
 		return web.Fail(err)
@@ -245,7 +245,7 @@ func PrivacyRequestStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	site := activeSite(r)
+	site := multisite.Current(r)
 	var uid *int64
 	if u, err := model.Query[models.User]().WhereEq("email", form.Email).First(r); err == nil {
 		id := u.ID
@@ -342,15 +342,10 @@ func NetworkSitesStore(r *web.Request) *web.Response {
 		StorageQuotaMB:     quota,
 		Settings:           db.JSON[models.SiteSettings]{V: models.SiteSettings{HomepageMode: "posts"}},
 	}
-	if err := model.Create(r, &site); err != nil {
+	if err := actions.CreateSite(r, &site); err != nil {
 		return web.Fail(err)
 	}
 
-	// Provision default category & post_tag taxonomies on the new site.
-	_ = model.Create(r, &models.Taxonomy{SiteID: site.ID, Slug: "category", Label: "Categories", Hierarchical: true, Public: true, PostTypes: db.JSON[[]string]{V: []string{"post"}}, RewriteSlug: "category"})
-	_ = model.Create(r, &models.Taxonomy{SiteID: site.ID, Slug: "post_tag", Label: "Tags", Hierarchical: false, Public: true, PostTypes: db.JSON[[]string]{V: []string{"post"}}, RewriteSlug: "tag"})
-
-	_ = multisite.InvalidateSitesCache(r)
 	inertia.Flash(r, "toast", "Multisite tenant provisioned: "+site.Domain)
 	return web.Redirect("/network/admin")
 }

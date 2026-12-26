@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"html/template"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -317,11 +319,8 @@ type sitemapURLRef struct {
 func RenderSitemapIndex(baseURL string, chunks map[string]int, lastMod time.Time) ([]byte, error) {
 	base := strings.TrimRight(baseURL, "/")
 	var refs []sitemapIndexRef
-	for kind, total := range chunks {
-		pages := (total + SitemapChunkSize - 1) / SitemapChunkSize
-		if pages == 0 {
-			continue
-		}
+	for _, kind := range slices.Sorted(maps.Keys(chunks)) {
+		pages := (chunks[kind] + SitemapChunkSize - 1) / SitemapChunkSize
 		for p := 1; p <= pages; p++ {
 			refs = append(refs, sitemapIndexRef{
 				Loc:     fmt.Sprintf("%s/sitemap-%s-%d.xml", base, kind, p),

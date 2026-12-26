@@ -1,9 +1,12 @@
 package actions
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/date"
@@ -31,12 +34,7 @@ type WXRImportSummary struct {
 func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document) (WXRImportSummary, error) {
 	var summary WXRImportSummary
 
-	// Ensure default category & post_tag taxonomies exist for this site.
-	catTax, err := ensureTaxonomy(ctx, site.ID, "category", "Categories", true)
-	if err != nil {
-		return summary, err
-	}
-	tagTax, err := ensureTaxonomy(ctx, site.ID, "post_tag", "Tags", false)
+	catTax, tagTax, err := ensureDefaultTaxonomies(ctx, site.ID)
 	if err != nil {
 		return summary, err
 	}
@@ -67,18 +65,21 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			}
 		}
 		if !found {
-			pw, _ := hash.Make(ctx, "imported-change-me-"+a.Login)
+			// Nobody knows this password. Authors choose their own when they reset it.
+			pw, err := hash.Make(ctx, rand.Text())
+			if err != nil {
+				return summary, err
+			}
+			username, err := GenerateUsername(ctx, cmp.Or(a.Login, a.Email))
+			if err != nil {
+				return summary, err
+			}
 			email := strings.ToLower(a.Email)
 			if email == "" {
-				email = strings.ToLower(permalinks.Slugify(a.Login)) + "@imported.local"
-			}
-			username := strings.ToLower(permalinks.Slugify(a.Login))
-			name := a.DisplayName
-			if name == "" {
-				name = a.Login
+				email = username + "@imported.local"
 			}
 			u = models.User{
-				Name:         name,
+				Name:         cmp.Or(a.DisplayName, a.Login, username),
 				Username:     username,
 				Email:        email,
 				Password:     pw,
@@ -158,7 +159,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			return summary, err
 		}
 
-		meta := map[string]any{}
+		meta := make(map[string]any, len(item.Meta))
 		for k, v := range item.Meta {
 			meta[k] = v
 		}
@@ -171,8 +172,6 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			},
 		}
 
-		var pubAt *models.Post
-		_ = pubAt
 		post := models.Post{
 			SiteID:        site.ID,
 			AuthorID:      authorID,
@@ -188,8 +187,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			CommentStatus: "open",
 		}
 		if !item.PublishedAt.IsZero() {
-			ts := item.PublishedAt
-			post.PublishedAt = &ts
+			post.PublishedAt = &item.PublishedAt
 		} else if post.Status == models.PostStatusPublish {
 			now := date.Now(ctx)
 			post.PublishedAt = &now
@@ -206,7 +204,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			if ic.Domain == "post_tag" {
 				tax = tagTax
 			} else if ic.Domain != "category" && ic.Domain != "" {
-				if customTax, err := ensureTaxonomy(ctx, site.ID, ic.Domain, ic.Domain, false); err == nil {
+				if customTax, err := ensureTaxonomy(ctx, site.ID, ic.Domain, ic.Domain, ic.Domain, false); err == nil {
 					tax = customTax
 				}
 			}
@@ -218,6 +216,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			_ = SyncPostTerms(ctx, &post, postTermIDs)
 		}
 
+		commentIDs := map[string]int64{} // WordPress ID to GoPress ID
 		for _, cm := range item.Comments {
 			status := models.CommentStatusPending
 			if cm.Approved == "1" || cm.Approved == "approve" || cm.Approved == "approved" {
@@ -234,9 +233,15 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 				Content:     blocks.SanitizeCommentHTML(cm.Content),
 				Status:      status,
 				Meta:        db.JSON[map[string]any]{V: map[string]any{}},
+				CreatedAt:   cm.Date,
+			}
+			// Exports list comments by ID, so a parent always comes before its replies.
+			if parentID, ok := commentIDs[cm.ParentID]; ok {
+				c.ParentID = &parentID
 			}
 			if err := model.Create(ctx, &c); err == nil {
 				summary.Comments++
+				commentIDs[cm.ID] = c.ID
 			}
 		}
 		_ = RefreshPostCommentCount(ctx, post.ID)
@@ -305,7 +310,10 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 	}
 
 	taxByID := map[int64]string{}
-	taxRows, _ := model.Query[models.Taxonomy]().WhereEq("site_id", site.ID).Get(ctx)
+	taxRows, err := model.Query[models.Taxonomy]().WhereEq("site_id", site.ID).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, tx := range taxRows {
 		taxByID[tx.ID] = tx.Slug
 	}
@@ -351,7 +359,13 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 			} else if cm.Status == models.CommentStatusSpam {
 				approved = "spam"
 			}
+			parentID := "0"
+			if cm.ParentID != nil {
+				parentID = strconv.FormatInt(*cm.ParentID, 10)
+			}
 			item.Comments = append(item.Comments, wxr.Comment{
+				ID:          strconv.FormatInt(cm.ID, 10),
+				ParentID:    parentID,
 				AuthorName:  cm.AuthorName,
 				AuthorEmail: cm.AuthorEmail,
 				AuthorURL:   cm.AuthorURL,
@@ -366,7 +380,16 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 	return doc, nil
 }
 
-func ensureTaxonomy(ctx context.Context, siteID int64, slug, label string, hierarchical bool) (models.Taxonomy, error) {
+// ensureDefaultTaxonomies returns the category and tag taxonomies that every site has.
+func ensureDefaultTaxonomies(ctx context.Context, siteID int64) (categories, tags models.Taxonomy, err error) {
+	if categories, err = ensureTaxonomy(ctx, siteID, "category", "Categories", "category", true); err != nil {
+		return categories, tags, err
+	}
+	tags, err = ensureTaxonomy(ctx, siteID, "post_tag", "Tags", "tag", false)
+	return categories, tags, err
+}
+
+func ensureTaxonomy(ctx context.Context, siteID int64, slug, label, rewriteSlug string, hierarchical bool) (models.Taxonomy, error) {
 	existing, err := model.Query[models.Taxonomy]().
 		WhereEq("site_id", siteID).
 		WhereEq("slug", slug).
@@ -385,7 +408,7 @@ func ensureTaxonomy(ctx context.Context, siteID int64, slug, label string, hiera
 		Hierarchical: hierarchical,
 		Public:       true,
 		PostTypes:    db.JSON[[]string]{V: []string{"post"}},
-		RewriteSlug:  slug,
+		RewriteSlug:  rewriteSlug,
 	}
 	if err := model.Create(ctx, &tax); err != nil {
 		return models.Taxonomy{}, err

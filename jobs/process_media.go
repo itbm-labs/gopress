@@ -19,8 +19,9 @@ import (
 )
 
 // ProcessMediaAttachment decodes an uploaded image attachment off the request path,
-// strips EXIF metadata by re-encoding, computes dimensions & dominant color, and
-// generates responsive variants (thumbnail, medium, large) on the configured disk.
+// computes its dimensions and dominant color, and generates responsive variants
+// (thumbnail, medium, large) on the configured disk. The variants carry no EXIF
+// metadata. The original file is stored as uploaded.
 type ProcessMediaAttachment struct {
 	Attachment models.Post `queue:"model"`
 }
@@ -47,7 +48,7 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 
 	img, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		// Non-raster images (e.g., SVG) skip raster transcoding gracefully.
+		// Formats without a decoder, such as AVIF, keep only their original file.
 		return nil
 	}
 
@@ -61,7 +62,6 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 	att.Meta.V["width"] = width
 	att.Meta.V["height"] = height
 	att.Meta.V["dominant_color"] = dominant
-	att.Meta.V["exif_stripped"] = true
 
 	dir := path.Dir(origPath)
 	ext := path.Ext(origPath)
@@ -83,15 +83,17 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 			continue
 		}
 		var dstW, dstH int
+		src := bounds
 		if t.crop {
 			dstW, dstH = t.maxW, t.maxW
+			src = centerSquare(bounds)
 		} else {
 			dstW = t.maxW
 			dstH = max(int(float64(height)*float64(t.maxW)/float64(width)), 1)
 		}
 
 		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
+		draw.CatmullRom.Scale(dst, dst.Bounds(), img, src, draw.Over, nil)
 
 		var outBuf bytes.Buffer
 		outExt := ".jpg"
@@ -122,6 +124,13 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 	att.Meta.V["sizes"] = sizes
 	att.Meta.V["processed"] = true
 	return model.Save(ctx, &att)
+}
+
+// centerSquare returns the largest square in the middle of r.
+func centerSquare(r image.Rectangle) image.Rectangle {
+	side := min(r.Dx(), r.Dy())
+	corner := r.Min.Add(image.Pt((r.Dx()-side)/2, (r.Dy()-side)/2))
+	return image.Rectangle{Min: corner, Max: corner.Add(image.Pt(side, side))}
 }
 
 func sampleDominantHex(img image.Image) string {

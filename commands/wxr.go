@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -135,9 +136,7 @@ func (cmd *ExportWXR) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	if err := wxr.Export(f, doc); err != nil {
+	if err := errors.Join(wxr.Export(f, doc), f.Close()); err != nil {
 		return err
 	}
 

@@ -24,6 +24,8 @@ func ApprovalToken(postID int64) workflow.Token[ApprovalDecision] {
 }
 
 // EditorialApproval coordinates multi-day human editorial review for pending contributor posts.
+// The decision applies only while the post is still pending, because an editor can
+// publish, trash, or withdraw it in the meantime.
 type EditorialApproval struct {
 	SiteID int64 `json:"site_id"`
 	PostID int64 `json:"post_id"`
@@ -38,6 +40,7 @@ func (w EditorialApproval) Handle(run *workflow.Run) error {
 		_, err := db.Table("posts").
 			WhereEq("site_id", w.SiteID).
 			WhereEq("id", w.PostID).
+			WhereEq("status", models.PostStatusDraft).
 			Update(ctx, db.Values{"status": models.PostStatusPending})
 		return err
 	}); err != nil {
@@ -54,12 +57,21 @@ func (w EditorialApproval) Handle(run *workflow.Run) error {
 			_, err := db.Table("posts").
 				WhereEq("site_id", w.SiteID).
 				WhereEq("id", w.PostID).
+				WhereEq("status", models.PostStatusPending).
 				Update(ctx, db.Values{"status": models.PostStatusDraft})
 			return err
 		})
 	}
 
 	return run.Do("publish-approved-post", func(ctx context.Context) error {
+		pending, err := db.Table("posts").
+			WhereEq("site_id", w.SiteID).
+			WhereEq("id", w.PostID).
+			WhereEq("status", models.PostStatusPending).
+			Exists(ctx)
+		if err != nil || !pending {
+			return err
+		}
 		return actions.PublishPostByID(ctx, w.SiteID, w.PostID)
 	})
 }
