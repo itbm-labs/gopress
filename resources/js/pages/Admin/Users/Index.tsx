@@ -2,16 +2,17 @@ import { router, useForm, usePage } from '@inertiajs/react';
 import { Copy, KeyRound, Trash2, UserPlus } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import AdminLayout from '@/layouts/AdminLayout';
-import type { ApplicationPassword, SharedProps, User } from '@/types/cms';
+import type { ApplicationPassword, Scope, SharedProps, User } from '@/types/cms';
 
 interface UsersIndexProps {
     canManageUsers: boolean;
     users: User[];
     roles: string[];
     applicationPasswords: ApplicationPassword[];
+    scopes: Scope[];
 }
 
-export default function UsersIndex({ canManageUsers, users, roles, applicationPasswords }: UsersIndexProps) {
+export default function UsersIndex({ canManageUsers, users, roles, applicationPasswords, scopes }: UsersIndexProps) {
     const page = usePage<SharedProps>();
     const flash = page.flash as Record<string, unknown> | undefined;
     const newAppPassword = typeof flash?.newAppPassword === 'string' ? flash.newAppPassword : null;
@@ -29,6 +30,12 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
         label: '',
         scopes: ['*'],
     });
+    const isLimited = !tokenForm.data.scopes.includes('*');
+
+    const toggleScope = (name: string) => {
+        const chosen = tokenForm.data.scopes;
+        tokenForm.setData('scopes', chosen.includes(name) ? chosen.filter((s) => s !== name) : [...chosen, name]);
+    };
 
     const createUser = (e: FormEvent) => {
         e.preventDefault();
@@ -49,7 +56,7 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
     const createToken = (e: FormEvent) => {
         e.preventDefault();
         tokenForm.post('/admin/users/tokens', {
-            onSuccess: () => tokenForm.reset('label'),
+            onSuccess: () => tokenForm.reset(),
         });
     };
 
@@ -233,22 +240,63 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                     </div>
                 </div>
 
-                <form onSubmit={createToken} className="mb-4 flex flex-wrap gap-2">
-                    <input
-                        type="text"
-                        required
-                        value={tokenForm.data.label}
-                        onChange={(e) => tokenForm.setData('label', e.target.value)}
-                        placeholder="Token label (e.g. Astro Static Build, Mobile App)"
-                        className="min-w-64 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                    />
-                    <button
-                        type="submit"
-                        disabled={tokenForm.processing}
-                        className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                    >
-                        Generate Token
-                    </button>
+                <form onSubmit={createToken} className="mb-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap gap-2">
+                        <input
+                            type="text"
+                            required
+                            value={tokenForm.data.label}
+                            onChange={(e) => tokenForm.setData('label', e.target.value)}
+                            placeholder="Token label (e.g. Astro Static Build, Mobile App)"
+                            className="min-w-64 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                        />
+                        <button
+                            type="submit"
+                            disabled={tokenForm.processing || tokenForm.data.scopes.length === 0}
+                            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                            Generate Token
+                        </button>
+                    </div>
+                    <fieldset className="space-y-2">
+                        <legend className="mb-1 font-semibold text-slate-900">Access</legend>
+                        <label className="flex items-center gap-2 text-slate-700">
+                            <input
+                                type="radio"
+                                name="access"
+                                checked={!isLimited}
+                                onChange={() => tokenForm.setData('scopes', ['*'])}
+                            />
+                            Full: everything that your role can do
+                        </label>
+                        <label className="flex items-center gap-2 text-slate-700">
+                            <input
+                                type="radio"
+                                name="access"
+                                checked={isLimited}
+                                onChange={() => tokenForm.setData('scopes', [])}
+                            />
+                            Limited: public content, your profile, and only what you select
+                        </label>
+                        {isLimited && (
+                            <div className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+                                {scopes.map((scope) => (
+                                    <label key={scope.name} className="flex items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            className="mt-0.5"
+                                            checked={tokenForm.data.scopes.includes(scope.name)}
+                                            onChange={() => toggleScope(scope.name)}
+                                        />
+                                        <span>
+                                            <code className="font-semibold text-slate-900">{scope.name}</code>
+                                            <span className="block text-slate-500">{scope.description}</span>
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                        )}
+                    </fieldset>
                 </form>
 
                 <div className="divide-y divide-slate-100 text-xs">
@@ -262,6 +310,11 @@ export default function UsersIndex({ canManageUsers, users, roles, applicationPa
                                     <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
                                         {tok.token_prefix}…
                                     </span>
+                                    <div className="mt-0.5 text-slate-500">
+                                        {tok.scopes?.includes('*')
+                                            ? 'Full access'
+                                            : tok.scopes?.join(', ') || 'No scopes'}
+                                    </div>
                                 </div>
                                 <div className="flex items-center gap-3 text-slate-400">
                                     <span>

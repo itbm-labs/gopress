@@ -28,14 +28,20 @@ import (
 // apiClientFor returns a guest client that authenticates to /api/v1 as user.
 func apiClientFor(t *testing.T, client *laraveltest.Client, user models.User) *laraveltest.Client {
 	t.Helper()
-	token := fmt.Sprintf("gp_test_token_%d", user.ID)
+	return scopedClientFor(t, client, user, "*")
+}
+
+// scopedClientFor is apiClientFor with an Application Password that has only these scopes.
+func scopedClientFor(t *testing.T, client *laraveltest.Client, user models.User, scopes ...string) *laraveltest.Client {
+	t.Helper()
+	token := fmt.Sprintf("gp_test_token_%d_%s", user.ID, strings.Join(scopes, "_"))
 	sum := sha256.Sum256([]byte(token))
 	record := models.ApplicationPassword{
 		UserID:      user.ID,
 		Label:       "test",
 		TokenPrefix: token[:11],
 		TokenHash:   hex.EncodeToString(sum[:]),
-		Scopes:      db.JSON[[]string]{V: []string{"*"}},
+		Scopes:      db.JSON[[]string]{V: scopes},
 	}
 	if err := model.Create(client.Context(), &record); err != nil {
 		t.Fatalf("create application password: %v", err)
