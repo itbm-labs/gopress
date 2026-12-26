@@ -1,83 +1,104 @@
 # GoPress Plugin Authoring Guide
 
-GoPress plugins run as **crash-isolated out-of-process binaries** over local gRPC using [HashiCorp `go-plugin`](https://github.com/hashicorp/go-plugin). A panic, memory leak, or fatal crash inside a plugin **cannot crash the GoPress CMS server** — the plugin manager logs the failure, falls back gracefully on the affected block or hook, and restarts the subprocess with exponential backoff.
+A GoPress plugin is a separate program. GoPress starts it as a subprocess and communicates with it through local gRPC, with [HashiCorp `go-plugin`](https://github.com/hashicorp/go-plugin). A crash in a plugin does not stop the CMS server. GoPress records the failure, shows the page without the plugin's output, and starts the plugin again. The delay before each restart increases, to a maximum of 10 seconds.
 
 ---
 
 ## Architecture
 
-1. **Discovery**: GoPress scans `GOPRESS_PLUGINS_DIR` (default `./plugins/`) for subdirectories containing a valid `manifest.json`.
-2. **Hot Activation**: Activating a plugin from `/admin/plugins` or `./gopress plugin:activate <id>` spawns the plugin binary immediately — **zero server restart required**.
-3. **Bidirectional gRPC (`GRPCBroker`)**:
-   - Core → Plugin: [`PluginService`](../proto/plugin/v1/plugin.proto) (`Handshake`, `RenderBlocks`, `ApplyFilter`, `RenderShortcode`, `HandleEvent`, `HandleHTTP`, `Shutdown`).
-   - Plugin → Core: [`HostService`](../proto/plugin/v1/plugin.proto) (`GetPost`, `QueryPosts`, `GetOption`, `SetOption`, `CreatePost`, `UpdatePostMeta`, `Log`).
-4. **Least-Privilege Security**:
-   - Every plugin subprocess receives a unique ephemeral Bearer token over gRPC metadata (`x-gopress-plugin-token`).
-   - `HostService`'s unary interceptor rejects any RPC lacking the required permission declared in `manifest.json` with `codes.PermissionDenied`.
-   - `GetOption` / `SetOption` automatically namespace keys under `<plugin-id>:` so plugins cannot read or overwrite core or sibling plugin options.
-5. **Concurrent Batched Rendering**:
-   - `plugins.Dispatcher.RenderPageBlocks` groups all dynamic blocks on a page by owning plugin and dispatches one batched `RenderBlocks` RPC per plugin concurrently via `errgroup.Group` with strict per-call deadlines (`GOPRESS_PLUGIN_BLOCK_TIMEOUT`, default `1500ms`).
+1. **Discovery**: GoPress examines each subdirectory of `GOPRESS_PLUGINS_DIR` (default `./plugins/`) for a valid `manifest.json` file. It ignores directories whose names start with a period.
+2. **Activation**: When you activate a plugin on the `/admin/plugins` page, the server starts the plugin immediately. A server restart is not necessary.
+3. **gRPC in two directions**, defined in [`plugin.proto`](../proto/plugin/v1/plugin.proto):
+   - GoPress calls the plugin through `PluginService`: `Init`, `RenderBlocks`, `ApplyFilter`, `HandleEvent`, and `HandleHTTP`.
+   - The plugin calls GoPress through `HostService`: `GetOption`, `SetOption`, `QueryPosts`, and `UpsertPost`.
+4. **Permissions**: Each plugin process receives its own token. The SDK sends this token with each call to `HostService`. If the manifest does not declare the necessary permission, the call fails with `codes.PermissionDenied`.
+5. **Batched rendering**: For each page, GoPress sends one `RenderBlocks` call to each plugin that owns blocks on the page. The calls run concurrently. Each call has a time limit, `GOPRESS_PLUGIN_BLOCK_TIMEOUT` (default `1500ms`). The time limit for filters is `GOPRESS_PLUGIN_FILTER_TIMEOUT` (default `1500ms`).
 
 ---
 
-## Plugin Directory Structure
+## Plugin directory structure
 
 ```text
 plugins/
-└── com.example.my-plugin/
+└── gopress.hello-banner/
     ├── manifest.json
-    └── my-plugin          # Compiled executable binary
+    └── bin/
+        └── hello-banner-linux-amd64    # One compiled program for each platform
 ```
 
-### `manifest.json` Schema
+## `manifest.json`
 
 ```json
 {
-  "id": "com.gopress.hello-banner",
-  "name": "Hello Banner",
-  "version": "1.0.0",
-  "author": "GoPress Contributors",
-  "description": "Adds a dynamic announcement banner block, [hello_banner] shortcode, content filter, and REST ping endpoint.",
-  "entrypoint": "hello-banner",
-  "permissions": [
-    "posts:read",
-    "options:read",
-    "options:write"
-  ],
-  "hooks": {
-    "blocks": ["gopress/hello-banner"],
-    "shortcodes": ["hello_banner"],
-    "filters": ["the_content"],
-    "actions": ["post.published"]
-  },
-  "post_types": [
-    {
-      "slug": "announcement",
-      "label": "Announcements",
-      "rewrite_slug": "announcements"
+    "id": "gopress.hello-banner",
+    "name": "Hello Banner",
+    "version": "1.0.0",
+    "min_cms_version": "1.0.0",
+    "author": "GoPress Team",
+    "description": "Adds a banner block, a shortcode, and a content filter.",
+    "executables": {
+        "linux-amd64": "bin/hello-banner-linux-amd64",
+        "darwin-arm64": "bin/hello-banner-darwin-arm64"
+    },
+    "permissions": ["options:read", "options:write", "posts:read"],
+    "post_types": [
+        {
+            "slug": "announcement",
+            "label": "Announcements",
+            "public": true,
+            "has_archive": true,
+            "rewrite_slug": "announcements"
+        }
+    ],
+    "hooks": {
+        "blocks": ["gopress.hello/banner"],
+        "shortcodes": ["hello_badge"],
+        "filters": [{ "name": "post.content.render", "priority": 20 }],
+        "actions": ["post.published"]
     }
-  ],
-  "capabilities": [
-    "manage_announcements"
-  ]
 }
 ```
 
-### Available Permissions
+| Field | Description |
+| --- | --- |
+| `id` | Required. The ID must not start with a period or contain a slash, a backslash, or a space. |
+| `name`, `version` | Required. |
+| `min_cms_version` | Optional. GoPress refuses the plugin if its own version is older. |
+| `executables` | The program for each platform. The key is `<GOOS>-<GOARCH>`. The path is relative to the plugin directory and must stay in that directory. |
+| `checksums` | Optional. The SHA-256 checksum of each program, with the same keys as `executables`. GoPress refuses a program that does not match. |
+| `permissions` | The `HostService` permissions that the plugin needs. See the table that follows. |
+| `post_types` | Custom Post Types. If `rewrite_slug` is empty, the URL starts with `slug`. |
+| `hooks` | The blocks, shortcodes, filters, and events that GoPress sends to the plugin. |
+
+### Permissions
 
 | Permission | Allows |
 | --- | --- |
-| `posts:read` | `Host.GetPost`, `Host.QueryPosts` |
-| `posts:write` | `Host.CreatePost`, `Host.UpdatePostMeta` |
-| `options:read` | `Host.GetOption` (scoped to `<plugin-id>:`) |
-| `options:write` | `Host.SetOption` (scoped to `<plugin-id>:`) |
-| `logs:write` | `Host.Log` |
+| `options:read` | `GetOption`, for all options of the site. |
+| `options:write` | `SetOption`, for keys that start with `<plugin-id>:`. |
+| `options:write:core` | `SetOption` for all keys. The plugin must also have `options:write`. |
+| `posts:read` | `QueryPosts`. |
+| `posts:write:<type>` | `UpsertPost` for one post type, for example `posts:write:announcement`. |
+| `posts:write` | `UpsertPost` for all post types. |
+
+`GetOption` and `SetOption` do not add the `<plugin-id>:` prefix. Write the full key, for example `gopress.hello-banner:message`.
+
+### Hooks
+
+| Hook | Call | Payload |
+| --- | --- | --- |
+| `blocks` | `RenderBlocks` | The attributes of each block, as JSON. |
+| `shortcodes` | `ApplyFilter`, with the hook name `shortcode.<name>` | `{"attrs": {...}, "inner": "..."}`. Return HTML. |
+| `post.content.render` filter | `ApplyFilter` | The HTML of the post. Return the new HTML. |
+| `search.query` filter | `ApplyFilter` | The search text. Return the new text. |
+| `comment.spam_check` filter | `ApplyFilter` | The comment, as JSON. To mark it as spam, return `{"spam": true}`. |
+| `post.published`, `comment.created`, `user.registered` actions | `HandleEvent` | The event, as JSON. |
 
 ---
 
-## Authoring a Plugin with `pkg/pluginsdk`
+## Write a plugin with `pkg/pluginsdk`
 
-Import `github.com/itbm-labs/gopress/pkg/pluginsdk` and embed `pluginsdk.BaseHandler` so you only implement the hooks your plugin uses:
+Embed `pluginsdk.BaseHandler`, and then implement only the methods that your plugin uses:
 
 ```go
 package main
@@ -92,78 +113,57 @@ import (
 	"github.com/itbm-labs/gopress/pkg/pluginsdk"
 )
 
-type BannerPlugin struct {
+type bannerPlugin struct {
 	pluginsdk.BaseHandler
-	host *pluginsdk.Host
 }
 
-func (p *BannerPlugin) OnInit(ctx context.Context, host *pluginsdk.Host, _ *pb.HandshakeRequest) error {
-	p.host = host
-	return nil
-}
-
-func (p *BannerPlugin) RenderBlocks(
-	ctx context.Context,
-	reqCtx *pb.RequestContext,
-	blocks []*pb.BlockRenderInput,
-) ([]*pb.BlockRenderOutput, error) {
-	out := make([]*pb.BlockRenderOutput, 0, len(blocks))
-	for _, blk := range blocks {
-		var attrs struct {
+func (bannerPlugin) RenderBlocks(_ context.Context, _ *pluginsdk.Host, req *pb.RenderBlocksRequest) (*pb.RenderBlocksResponse, error) {
+	results := make(map[string]*pb.RenderedBlock, len(req.GetBlocks()))
+	for _, block := range req.GetBlocks() {
+		attrs := struct {
 			Message string `json:"message"`
+		}{Message: "Welcome to GoPress!"}
+		if err := json.Unmarshal(block.GetAttributesJson(), &attrs); err != nil {
+			return nil, err
 		}
-		_ = json.Unmarshal(blk.GetAttributesJson(), &attrs)
-		if attrs.Message == "" {
-			attrs.Message = "Welcome to GoPress!"
+		results[block.GetInstanceId()] = &pb.RenderedBlock{
+			Html: fmt.Sprintf(`<div class="banner">%s</div>`, html.EscapeString(attrs.Message)),
 		}
-		out = append(out, &pb.BlockRenderOutput{
-			InstanceId: blk.GetInstanceId(),
-			Html:       fmt.Sprintf(`<div class="gp-banner">%s</div>`, html.EscapeString(attrs.Message)),
-		})
 	}
-	return out, nil
-}
-
-func (p *BannerPlugin) RenderShortcode(
-	ctx context.Context,
-	req *pb.ShortcodeRequest,
-) (*pb.ShortcodeResponse, error) {
-	text := req.GetAttributes()["text"]
-	if text == "" {
-		text = "Hello from gRPC!"
-	}
-	return &pb.ShortcodeResponse{
-		Html: fmt.Sprintf(`<span class="gp-badge">%s</span>`, html.EscapeString(text)),
-	}, nil
+	return &pb.RenderBlocksResponse{Results: results}, nil
 }
 
 func main() {
-	pluginsdk.Serve(&BannerPlugin{})
+	pluginsdk.Serve(bannerPlugin{})
 }
 ```
 
-See the full runnable reference plugin in [`examples/plugins/hello-banner/main.go`](../examples/plugins/hello-banner/main.go) and the end-to-end integration test in [`internal/plugins/plugin_test.go`](../internal/plugins/plugin_test.go).
+GoPress does not sanitise the HTML that a plugin returns. Always escape text that comes from a user.
+
+For a full example, see [`examples/plugins/hello-banner/main.go`](../examples/plugins/hello-banner/main.go). For an integration test, see [`internal/plugins/plugin_test.go`](../internal/plugins/plugin_test.go).
 
 ---
 
-## Custom Plugin HTTP Routes
+## Custom HTTP routes
 
-Any active plugin can serve custom HTTP endpoints under `/api/v1/plugins/{plugin-id}/{path...}`. GoPress strips sensitive `Authorization` and `Cookie` headers before forwarding the request via `HandleHTTP`, passing the resolved `site_id`, `user_id`, method, path, headers, and body.
+An active plugin receives all requests to `/api/v1/plugins/{plugin-id}/{path...}` through `HandleHTTP`. GoPress sends the site ID, the user ID, the method, the path, the headers, and a maximum of 4 MiB of the body. It removes the `Authorization` and `Cookie` headers.
+
+These routes are public. If a route needs a user, make sure that the user ID is not empty.
 
 ---
 
-## Installing & Managing Plugins
+## Install and manage plugins
 
 ```bash
-# Install from a directory or .zip bundle (validated for manifest.json & ZipSlip safety)
+# Install from a directory or a .zip file
 ./gopress plugin:install ./path/to/my-plugin
 ./gopress plugin:install ./my-plugin.zip --force
 
-# Activate / Deactivate
+# Activate and deactivate
 ./gopress plugin:activate com.example.my-plugin
 ./gopress plugin:deactivate com.example.my-plugin
 
-# Inspect active processes, RPC counts, error rates, and latency
+# Show the plugins and the health of the system
 ./gopress plugin:list
 ./gopress health:check
 ```
