@@ -36,6 +36,12 @@ func Web(route *routing.Router, cfg *config.Config) {
 		Middleware(middleware.ThrottlePerMinute(20).WithBucket("comments")).
 		Name("comments.store")
 
+	// Personal data archives, from the link in the email to the person who asked for one.
+	route.Get("/privacy/exports/{request}", public.PrivacyExport).
+		Where("request", routing.Number).
+		Middleware(middleware.ValidateSignature{}).
+		Name("privacy.export")
+
 	// Authentication routes.
 	guest := route.Middleware(auth.RedirectIfAuthenticated{})
 	guest.Get("/login", sessions.Create).Name("login")

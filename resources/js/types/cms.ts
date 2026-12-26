@@ -22,6 +22,7 @@ export interface User {
 export interface SharedProps {
     name?: string;
     status?: string | null;
+    errors?: Record<string, string>;
     site?: SharedSite;
     auth?: {
         user: User;
@@ -280,7 +281,7 @@ export interface PrivacyRequest {
     email: string;
     request_type: string;
     status: string;
-    artifact_path?: string | null;
+    download_url?: string;
     workflow_run_id?: string | null;
     created_at: string;
     completed_at?: string | null;

@@ -13,6 +13,7 @@ var All = []laravel.Command{
 	&ThemeList{},
 	&ThemeActivate{},
 	&UserCreate{},
+	&UserPassword{},
 	&SiteList{},
 	&SiteCreate{},
 	&ImportWXR{},

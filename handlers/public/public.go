@@ -116,7 +116,7 @@ func ResolvePermalink(r *web.Request) *web.Response {
 	}
 
 	disp := services.From(r).Dispatcher
-	match, ok := permalinks.Match(p, r.URL.Query(), disp.CPTRewriteBases())
+	match, ok := permalinks.Match(p, r.URL.Query(), disp.CPTRewriteBases(site.ID))
 	if !ok {
 		return renderNotFound(r, site)
 	}
@@ -380,6 +380,7 @@ func Search(r *web.Request) *web.Response {
 	data.SearchQuery = term
 	data.ArchiveTitle = "Search"
 	data.Meta = seo.BuildSiteMeta(r.Root(), site, "Search: "+term, site.Tagline, r.URL.Path)
+	data.Meta.Robots = "noindex, follow"
 	data.Posts = posts
 
 	return renderThemeResponse(r, site, themes.SearchCandidates(), data, http.StatusOK, "")
@@ -474,7 +475,13 @@ func parseSitemapChunkPath(path string) (string, int64, bool) {
 	return kind, pageNum, true
 }
 
+// maxSitemapPages is the number of sitemaps that one sitemap index can list.
+const maxSitemapPages = 50_000
+
 func renderSitemapChunk(r *web.Request, site models.Site, kind string, pageNum int64) *web.Response {
+	if pageNum > maxSitemapPages {
+		return web.Abort(http.StatusNotFound)
+	}
 	offset := int(pageNum-1) * seo.SitemapChunkSize
 	base := strings.TrimRight(r.Root(), "/")
 	var entries []seo.SitemapEntry
@@ -513,6 +520,9 @@ func renderSitemapChunk(r *web.Request, site models.Site, kind string, pageNum i
 			return web.Fail(err)
 		}
 		for _, p := range posts {
+			if p.SEO.V.NoIndex {
+				continue
+			}
 			entries = append(entries, seo.SitemapEntry{
 				Loc:     base + permalinks.BuildURL(site.PermalinkStructure, p, services.From(r).Dispatcher.RewriteSlug(p.PostType)),
 				LastMod: p.UpdatedAt,
@@ -577,7 +587,7 @@ func (f *StoreComment) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.AuthorName, rule.Required, rule.Max(120)),
 		rule.Field(&f.AuthorEmail, rule.Required, rule.Email, rule.Max(191)),
-		rule.Field(&f.AuthorURL, rule.Max(255)),
+		rule.Field(&f.AuthorURL, rule.URL, rule.Max(255)),
 		rule.Field(&f.Content, rule.Required, rule.Min(2), rule.Max(5000)),
 	)
 }

@@ -20,6 +20,15 @@ const (
 	StructureNumeric      = "/archives/%post_id%"
 )
 
+// Structures lists the permalink structures that Match can resolve.
+var Structures = []string{
+	StructurePlain,
+	StructurePostName,
+	StructureDayAndName,
+	StructureMonthAndName,
+	StructureNumeric,
+}
+
 // MatchResult describes what a public URL path resolved to.
 type MatchResult struct {
 	Kind     string // "post_id", "post_slug", "cpt_slug", "date_archive"

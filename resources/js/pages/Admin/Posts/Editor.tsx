@@ -311,7 +311,9 @@ export default function Editor({
         }
     };
 
-    const featuredAttachment = media.find((m) => m.id === form.data.featured_media_id);
+    const featuredAttachment = [...media, ...(post.featured_media ? [post.featured_media] : [])].find(
+        (m) => m.id === form.data.featured_media_id,
+    );
 
     return (
         <AdminLayout

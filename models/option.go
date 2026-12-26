@@ -30,6 +30,9 @@ type Webhook struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
+// PrivacyExportLifetime is how long a person can download their personal data archive.
+const PrivacyExportLifetime = 7 * 24 * time.Hour
+
 type PrivacyRequest struct {
 	ID            int64      `json:"id"`
 	SiteID        int64      `json:"site_id"`
@@ -37,7 +40,7 @@ type PrivacyRequest struct {
 	Email         string     `json:"email"`
 	RequestType   string     `json:"request_type"` // "export" or "erase"
 	Status        string     `json:"status" db:",default"`
-	ArtifactPath  *string    `json:"artifact_path"`
+	ArtifactPath  *string    `json:"-"`
 	WorkflowRunID *string    `json:"workflow_run_id"`
 	CompletedAt   *time.Time `json:"completed_at"`
 	CreatedAt     time.Time  `json:"created_at"`

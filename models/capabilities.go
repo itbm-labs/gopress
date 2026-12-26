@@ -57,6 +57,7 @@ const (
 	CapEditPosts            = "edit_posts"
 	CapDeletePosts          = "delete_posts"
 	CapDeletePublishedPosts = "delete_published_posts"
+	CapEditPublishedPosts   = "edit_published_posts"
 	CapUploadFiles          = "upload_files"
 	CapRead                 = "read"
 )
@@ -91,7 +92,7 @@ func RegisterPluginCapabilities(caps []string, roles ...Role) {
 func RoleCapabilities(role Role) []string {
 	subscriber := []string{CapRead}
 	contributor := append(slices.Clone(subscriber), CapEditPosts, CapDeletePosts)
-	author := append(slices.Clone(contributor), CapPublishPosts, CapDeletePublishedPosts, CapUploadFiles)
+	author := append(slices.Clone(contributor), CapPublishPosts, CapEditPublishedPosts, CapDeletePublishedPosts, CapUploadFiles)
 	editor := append(slices.Clone(author),
 		CapEditOthersPosts,
 		CapDeleteOthersPosts,

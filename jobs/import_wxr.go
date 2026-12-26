@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"go.laravel.com/model"
+	"go.laravel.com/queue"
 	"go.laravel.com/storage"
 
 	"github.com/itbm-labs/gopress/actions"
@@ -14,11 +16,17 @@ import (
 	"github.com/itbm-labs/gopress/models"
 )
 
-// ImportWXR parses and imports a stored WordPress WXR XML export in the background.
+// ImportWXR imports a stored WordPress WXR XML export in the background, and then
+// deletes the file, which contains email addresses.
 type ImportWXR struct {
 	SiteID      int64  `json:"site_id"`
 	Disk        string `json:"disk"`
 	StoragePath string `json:"storage_path"`
+}
+
+// JobOptions allows for large sites. A second try would import the first posts again.
+func (ImportWXR) JobOptions() queue.Options {
+	return queue.Options{Tries: 1, Timeout: 2 * time.Hour}
 }
 
 func (j ImportWXR) Handle(ctx context.Context) error {
@@ -49,5 +57,5 @@ func (j ImportWXR) Handle(ctx context.Context) error {
 		"posts", summary.Posts,
 		"comments", summary.Comments,
 	)
-	return nil
+	return storage.Use(diskName).Delete(ctx, j.StoragePath)
 }

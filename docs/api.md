@@ -91,7 +91,9 @@ curl -X PATCH http://127.0.0.1:8000/api/v1/posts/4 \
 
 ## Outgoing Webhooks (HMAC-SHA256)
 
-Configure webhooks in **Admin → Settings → Webhooks**. When subscribed events (such as `post.published` or `comment.created`) fire, `jobs.DispatchPluginEvent` sends an asynchronous HTTP `POST` with:
+Configure webhooks in **Admin → Settings → Webhooks**. When subscribed events (such as `post.published` or `comment.created`) fire, `jobs.DeliverWebhook` sends an asynchronous HTTP `POST` with:
 
 - `X-GoPress-Event`: Event name (e.g. `post.published`)
 - `X-GoPress-Signature-256`: `sha256=<hex>` HMAC signature computed with your webhook secret over the raw JSON request body. GoPress sends it only if the webhook has a secret
+
+Reply with a `2xx` status. For all other replies, GoPress tries again after 10 seconds, 1 minute, 10 minutes, and 1 hour. Then it stops.

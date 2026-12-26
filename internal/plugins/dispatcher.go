@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,7 +88,10 @@ type Dispatcher struct {
 	filters         map[string][]FilterSubscriber // sorted by Priority asc
 	actionSubs      map[string][]*LoadedPlugin    // "post.published" -> subscribers
 	postTypes       map[string]PostTypeDef        // slug -> CPT definition
-	rewriteToCPT    map[string]string             // rewrite_slug -> post_type
+
+	// activeSites lists the sites on which each plugin is active. All plugins are
+	// active on all sites until SetActiveSites is called.
+	activeSites map[string][]int64
 }
 
 func NewDispatcher(logger *slog.Logger, blockTimeout, filterTimeout time.Duration) *Dispatcher {
@@ -109,7 +114,6 @@ func NewDispatcher(logger *slog.Logger, blockTimeout, filterTimeout time.Duratio
 		filters:         make(map[string][]FilterSubscriber),
 		actionSubs:      make(map[string][]*LoadedPlugin),
 		postTypes:       make(map[string]PostTypeDef),
-		rewriteToCPT:    make(map[string]string),
 	}
 }
 
@@ -142,8 +146,36 @@ func (d *Dispatcher) Register(p *LoadedPlugin) {
 	}
 	for _, pt := range p.Manifest.PostTypes {
 		d.postTypes[pt.Slug] = pt
-		d.rewriteToCPT[pt.rewriteBase()] = pt.Slug
 	}
+}
+
+// SetActiveSites replaces the list of sites on which each plugin is active. One process
+// serves all sites, but only the sites in the list see a plugin's hooks and post types.
+func (d *Dispatcher) SetActiveSites(sites map[string][]int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.activeSites = maps.Clone(sites)
+	if d.activeSites == nil {
+		d.activeSites = map[string][]int64{}
+	}
+}
+
+// ActiveOn reports whether a plugin is active on a site.
+func (d *Dispatcher) ActiveOn(pluginID string, siteID int64) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.activeOnLocked(pluginID, siteID)
+}
+
+func (d *Dispatcher) activeOnLocked(pluginID string, siteID int64) bool {
+	return d.activeSites == nil || slices.Contains(d.activeSites[pluginID], siteID)
+}
+
+// activeForLocked is activeOnLocked for the site IDs in plugin requests. An ID that is
+// not a number matches no site.
+func (d *Dispatcher) activeForLocked(pluginID, siteID string) bool {
+	id, _ := strconv.ParseInt(siteID, 10, 64)
+	return d.activeOnLocked(pluginID, id)
 }
 
 // Unregister removes a plugin and all its hook registrations atomically.
@@ -157,7 +189,6 @@ func (d *Dispatcher) unregisterLocked(pluginID string) {
 	if p, ok := d.plugins[pluginID]; ok && p.Manifest != nil {
 		for _, pt := range p.Manifest.PostTypes {
 			delete(d.postTypes, pt.Slug)
-			maps.DeleteFunc(d.rewriteToCPT, func(_, postType string) bool { return postType == pt.Slug })
 		}
 	}
 	delete(d.plugins, pluginID)
@@ -191,23 +222,32 @@ func (d *Dispatcher) unregisterLocked(pluginID string) {
 	}
 }
 
-// PostTypes returns all plugin-registered Custom Post Types.
-func (d *Dispatcher) PostTypes() []PostTypeDef {
+// PostTypes returns the Custom Post Types that plugins register on a site.
+func (d *Dispatcher) PostTypes(siteID int64) []PostTypeDef {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	out := make([]PostTypeDef, 0, len(d.postTypes))
-	for _, pt := range d.postTypes {
-		out = append(out, pt)
+	for id, p := range d.plugins {
+		if p.Manifest == nil || !d.activeOnLocked(id, siteID) {
+			continue
+		}
+		for _, pt := range p.Manifest.PostTypes {
+			if !slices.ContainsFunc(out, func(other PostTypeDef) bool { return other.Slug == pt.Slug }) {
+				out = append(out, pt)
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out
 }
 
-// CPTRewriteBases returns map[rewriteSlug]postType for permalink resolution.
-func (d *Dispatcher) CPTRewriteBases() map[string]string {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return maps.Clone(d.rewriteToCPT)
+// CPTRewriteBases returns map[rewriteSlug]postType for permalink resolution on a site.
+func (d *Dispatcher) CPTRewriteBases(siteID int64) map[string]string {
+	bases := map[string]string{}
+	for _, pt := range d.PostTypes(siteID) {
+		bases[pt.rewriteBase()] = pt.Slug
+	}
+	return bases
 }
 
 // RewriteSlug returns the URL base registered for a Custom Post Type, or "" when it has none.
@@ -221,13 +261,15 @@ func (d *Dispatcher) RewriteSlug(postType string) string {
 	return pt.rewriteBase()
 }
 
-// RegisteredBlocks returns map[blockType]pluginID for the Block Editor catalog.
-func (d *Dispatcher) RegisteredBlocks() map[string]string {
+// RegisteredBlocks returns map[blockType]pluginID for the Block Editor catalog of a site.
+func (d *Dispatcher) RegisteredBlocks(siteID int64) map[string]string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	out := make(map[string]string, len(d.blockOwners))
 	for blk, p := range d.blockOwners {
-		out[blk] = p.ID
+		if d.activeOnLocked(p.ID, siteID) {
+			out[blk] = p.ID
+		}
 	}
 	return out
 }
@@ -257,7 +299,7 @@ func (d *Dispatcher) RenderPageBlocks(
 	d.mu.RLock()
 	for _, b := range blocks {
 		p, ok := d.blockOwners[b.BlockType]
-		if !ok {
+		if !ok || !d.activeForLocked(p.ID, reqCtx.GetSiteId()) {
 			continue
 		}
 		batches[p.ID] = append(batches[p.ID], b)
@@ -321,8 +363,13 @@ func (d *Dispatcher) ApplyFilterChain(
 	hookName string,
 	initial []byte,
 ) []byte {
+	var subs []FilterSubscriber
 	d.mu.RLock()
-	subs := append([]FilterSubscriber(nil), d.filters[hookName]...)
+	for _, sub := range d.filters[hookName] {
+		if d.activeForLocked(sub.Plugin.ID, reqCtx.GetSiteId()) {
+			subs = append(subs, sub)
+		}
+	}
 	d.mu.RUnlock()
 
 	payload := initial
@@ -369,6 +416,7 @@ func (d *Dispatcher) HandleShortcode(
 ) (string, bool) {
 	d.mu.RLock()
 	owner, ok := d.shortcodeOwners[name]
+	ok = ok && d.activeForLocked(owner.ID, reqCtx.GetSiteId())
 	d.mu.RUnlock()
 	if !ok {
 		return "", false
@@ -394,8 +442,13 @@ func (d *Dispatcher) HandleShortcode(
 
 // DispatchEvent delivers an async lifecycle event to every subscribed plugin.
 func (d *Dispatcher) DispatchEvent(ctx context.Context, siteID, eventName string, payloadJSON []byte) error {
+	var subs []*LoadedPlugin
 	d.mu.RLock()
-	subs := append([]*LoadedPlugin(nil), d.actionSubs[eventName]...)
+	for _, p := range d.actionSubs[eventName] {
+		if d.activeForLocked(p.ID, siteID) {
+			subs = append(subs, p)
+		}
+	}
 	d.mu.RUnlock()
 
 	var firstErr error
@@ -423,6 +476,7 @@ func (d *Dispatcher) DispatchEvent(ctx context.Context, siteID, eventName string
 func (d *Dispatcher) HandleHTTP(ctx context.Context, pluginID string, req *pb.PluginHTTPRequest) (*pb.PluginHTTPResponse, bool, error) {
 	d.mu.RLock()
 	p, ok := d.plugins[pluginID]
+	ok = ok && d.activeForLocked(pluginID, req.GetContext().GetSiteId())
 	d.mu.RUnlock()
 	if !ok {
 		return nil, false, nil

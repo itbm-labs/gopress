@@ -74,7 +74,7 @@ Site administrators can override any token or add custom CSS from **Admin → Th
 
 For each view, GoPress checks candidates in order across:
 1. **Active Child Theme** (`themes/<child>/templates/`)
-2. **Parent Theme** (`themes/<parent>/templates/`, if `"parent"` is set)
+2. **Parent Theme** (`themes/<parent>/templates/`, if `"parent"` is set). The parent can have its own parent
 3. **Core Embedded Fallbacks** (`resources/fallback/`)
 
 | View | Candidate Cascade (First Match Wins) |

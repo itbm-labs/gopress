@@ -2,10 +2,8 @@ package registrations
 
 import (
 	"net/http"
-	"strings"
 
 	"go.laravel.com/auth"
-	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
@@ -55,31 +53,15 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var username string
-	if strings.TrimSpace(form.Username) == "" {
-		localPart, _, _ := strings.Cut(form.Email, "@")
-		username, err = actions.GenerateUsername(r, localPart)
-	} else {
-		username, err = actions.ClaimUsername(r, form.Username)
-	}
+	user, err := actions.CreateUser(r, actions.UserInput{
+		Name:     form.Name,
+		Username: form.Username,
+		Email:    form.Email,
+		Password: form.Password,
+		Role:     models.RoleSubscriber,
+		Locale:   site.Locale,
+	})
 	if err != nil {
-		return web.Fail(err)
-	}
-	hashed, err := hash.Make(r, form.Password)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	user := models.User{
-		Name:         form.Name,
-		Username:     username,
-		Email:        form.Email,
-		Password:     hashed,
-		Role:         models.RoleSubscriber,
-		Locale:       site.Locale,
-		Capabilities: db.JSON[[]string]{V: []string{}},
-	}
-	if err := model.Create(r, &user); err != nil {
 		return web.Fail(err)
 	}
 

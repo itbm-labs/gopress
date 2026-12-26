@@ -131,3 +131,27 @@ func TestPostURLUsesTheRewriteSlug(t *testing.T) {
 		t.Fatalf("postURL = %q, err=%v", out, err)
 	}
 }
+
+func TestGrandchildThemeInheritsFromAllAncestors(t *testing.T) {
+	dir := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base/theme.json", `{"slug":"base","name":"Base"}`)
+	write("base/templates/single.html", `BASE:{{.Post.Title}}`)
+	write("child/theme.json", `{"slug":"child","name":"Child","parent":"base"}`)
+	write("grandchild/theme.json", `{"slug":"grandchild","name":"Grandchild","parent":"child"}`)
+
+	post := models.Post{PostType: "post", Slug: "x", Title: "T"}
+	out, _, err := NewEngine(dir, resources.ThemeFallbacks, noRewrite).Render("grandchild", SingleCandidates(post), TemplateData{Post: &post})
+	if err != nil || out != "BASE:T" {
+		t.Fatalf("render = %q, %v", out, err)
+	}
+}

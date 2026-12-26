@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -66,6 +67,11 @@ func SubmitComment(ctx context.Context, site models.Site, post models.Post, user
 		}
 	}
 
+	content := strings.TrimSpace(blocks.SanitizeCommentHTML(in.Content))
+	if content == "" {
+		return models.Comment{}, invalid("content", "The comment has no text.")
+	}
+
 	comment := models.Comment{
 		SiteID:      site.ID,
 		PostID:      post.ID,
@@ -75,7 +81,7 @@ func SubmitComment(ctx context.Context, site models.Site, post models.Post, user
 		AuthorURL:   in.AuthorURL,
 		AuthorIP:    in.AuthorIP,
 		UserAgent:   str.LimitWith(in.UserAgent, 250, ""),
-		Content:     blocks.SanitizeCommentHTML(in.Content),
+		Content:     content,
 		Status:      models.CommentStatusApproved,
 		Meta:        db.JSON[map[string]any]{V: map[string]any{}},
 	}

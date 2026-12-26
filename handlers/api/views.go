@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strings"
 	"time"
 
 	"github.com/itbm-labs/gopress/models"
@@ -25,6 +26,12 @@ type postView struct {
 }
 
 func viewPost(post models.Post) postView {
+	post.Meta.V = publicMeta(post.Meta.V)
+	if post.FeaturedMedia != nil {
+		image := *post.FeaturedMedia
+		image.Meta.V = publicMeta(image.Meta.V)
+		post.FeaturedMedia = &image
+	}
 	view := postView{Post: post}
 	if a := post.Author; a != nil {
 		view.Author = &authorView{
@@ -37,6 +44,18 @@ func viewPost(post models.Post) postView {
 		}
 	}
 	return view
+}
+
+// publicMeta returns the metadata without internal entries. As in WordPress, the names of
+// internal entries start with an underscore. The storage location of uploads is internal too.
+func publicMeta(meta map[string]any) map[string]any {
+	public := make(map[string]any, len(meta))
+	for key, value := range meta {
+		if !strings.HasPrefix(key, "_") && key != "disk" && key != "path" {
+			public[key] = value
+		}
+	}
+	return public
 }
 
 type commentView struct {

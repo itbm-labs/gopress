@@ -24,6 +24,7 @@ type Document struct {
 	Authors     []Author
 	Categories  []Term
 	Tags        []Term
+	Terms       []Term // terms of other taxonomies
 	Items       []Item
 }
 
@@ -49,10 +50,13 @@ type Item struct {
 	AuthorLogin string
 	Content     string
 	Excerpt     string
-	PublishedAt time.Time
-	Categories  []ItemCategory
-	Meta        map[string]string
-	Comments    []Comment
+	// HasPassword reports that WordPress asks visitors for a password.
+	HasPassword   bool
+	CommentStatus string // "open", "closed", or empty when the file does not say
+	PublishedAt   time.Time
+	Categories    []ItemCategory
+	Meta          map[string]string
+	Comments      []Comment
 }
 
 type ItemCategory struct {
@@ -83,6 +87,7 @@ func Parse(r io.Reader) (*Document, error) {
 		inAuthor   bool
 		inCategory bool
 		inTag      bool
+		inTerm     bool
 		inComment  bool
 		inMeta     bool
 		inImage    bool
@@ -148,6 +153,11 @@ func Parse(r io.Reader) (*Document, error) {
 					inTag = true
 					curTerm = Term{Taxonomy: "post_tag"}
 				}
+			case "term":
+				if inChannel && !inItem {
+					inTerm = true
+					curTerm = Term{}
+				}
 			case "item":
 				inItem = true
 				curItem = Item{Meta: map[string]string{}}
@@ -199,6 +209,19 @@ func Parse(r io.Reader) (*Document, error) {
 				case "tag_description":
 					curTerm.Description += val
 				}
+			case inTerm:
+				switch currentElem.Local {
+				case "term_taxonomy":
+					curTerm.Taxonomy += val
+				case "term_slug":
+					curTerm.Slug += val
+				case "term_name":
+					curTerm.Name += val
+				case "term_parent":
+					curTerm.ParentSlug += val
+				case "term_description":
+					curTerm.Description += val
+				}
 			case inComment:
 				switch currentElem.Local {
 				case "comment_author":
@@ -235,6 +258,10 @@ func Parse(r io.Reader) (*Document, error) {
 					curItem.PostType += val
 				case "status":
 					curItem.Status += val
+				case "comment_status":
+					curItem.CommentStatus += val
+				case "post_password":
+					curItem.HasPassword = curItem.HasPassword || strings.TrimSpace(val) != ""
 				case "creator":
 					curItem.AuthorLogin += val
 				case "encoded":
@@ -274,6 +301,7 @@ func Parse(r io.Reader) (*Document, error) {
 				if inCategory {
 					curTerm.Slug = strings.TrimSpace(curTerm.Slug)
 					curTerm.Name = strings.TrimSpace(curTerm.Name)
+					curTerm.ParentSlug = strings.TrimSpace(curTerm.ParentSlug)
 					doc.Categories = append(doc.Categories, curTerm)
 					inCategory = false
 				}
@@ -283,6 +311,15 @@ func Parse(r io.Reader) (*Document, error) {
 					curTerm.Name = strings.TrimSpace(curTerm.Name)
 					doc.Tags = append(doc.Tags, curTerm)
 					inTag = false
+				}
+			case "term":
+				if inTerm {
+					curTerm.Taxonomy = strings.TrimSpace(curTerm.Taxonomy)
+					curTerm.Slug = strings.TrimSpace(curTerm.Slug)
+					curTerm.Name = strings.TrimSpace(curTerm.Name)
+					curTerm.ParentSlug = strings.TrimSpace(curTerm.ParentSlug)
+					doc.Terms = append(doc.Terms, curTerm)
+					inTerm = false
 				}
 			case "comment":
 				if inComment {
@@ -316,6 +353,7 @@ func Parse(r io.Reader) (*Document, error) {
 						curItem.Status = "draft"
 					}
 					curItem.AuthorLogin = strings.TrimSpace(curItem.AuthorLogin)
+					curItem.CommentStatus = strings.TrimSpace(curItem.CommentStatus)
 					doc.Items = append(doc.Items, curItem)
 					inItem = false
 				}
@@ -368,6 +406,16 @@ func Export(w io.Writer, doc *Document) error {
 		x.raw("  </wp:tag>\n")
 	}
 
+	for _, t := range doc.Terms {
+		x.raw("  <wp:term>\n")
+		x.tag("wp:term_taxonomy", t.Taxonomy)
+		x.tag("wp:term_slug", t.Slug)
+		x.tag("wp:term_parent", t.ParentSlug)
+		x.tag("wp:term_name", t.Name)
+		x.tag("wp:term_description", t.Description)
+		x.raw("  </wp:term>\n")
+	}
+
 	for _, item := range doc.Items {
 		x.item(item)
 	}
@@ -407,6 +455,7 @@ func (x *exporter) item(item Item) {
 	x.tag("wp:post_name", item.Slug)
 	x.tag("wp:post_type", item.PostType)
 	x.tag("wp:status", item.Status)
+	x.tag("wp:comment_status", item.CommentStatus)
 	x.date("wp:post_date_gmt", item.PublishedAt)
 	for _, c := range item.Categories {
 		x.raw(fmt.Sprintf(`    <category domain="%s" nicename="%s">%s</category>`+"\n", escape(c.Domain), escape(c.NiceName), escape(c.Name)))

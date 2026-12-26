@@ -24,6 +24,7 @@ var User = factory.New(func(fake *factory.Faker) models.User {
 
 func Administrator(_ *factory.Faker, u *models.User) { u.Role = models.RoleAdministrator }
 func Editor(_ *factory.Faker, u *models.User)        { u.Role = models.RoleEditor }
+func Author(_ *factory.Faker, u *models.User)        { u.Role = models.RoleAuthor }
 func Contributor(_ *factory.Faker, u *models.User)   { u.Role = models.RoleContributor }
 func Subscriber(_ *factory.Faker, u *models.User)    { u.Role = models.RoleSubscriber }
 

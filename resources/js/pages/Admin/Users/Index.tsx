@@ -5,12 +5,13 @@ import AdminLayout from '@/layouts/AdminLayout';
 import type { ApplicationPassword, SharedProps, User } from '@/types/cms';
 
 interface UsersIndexProps {
+    canManageUsers: boolean;
     users: User[];
     roles: string[];
     applicationPasswords: ApplicationPassword[];
 }
 
-export default function UsersIndex({ users, roles, applicationPasswords }: UsersIndexProps) {
+export default function UsersIndex({ canManageUsers, users, roles, applicationPasswords }: UsersIndexProps) {
     const page = usePage<SharedProps>();
     const flash = page.flash as Record<string, unknown> | undefined;
     const newAppPassword = typeof flash?.newAppPassword === 'string' ? flash.newAppPassword : null;
@@ -41,7 +42,7 @@ export default function UsersIndex({ users, roles, applicationPasswords }: Users
     };
 
     const deleteUser = (user: User) => {
-        if (!window.confirm(`Remove user "${user.name}" (${user.email})?`)) return;
+        if (!window.confirm(`Remove user "${user.name}" (${user.email})? Their content moves to your account.`)) return;
         router.delete(`/admin/users/${user.id}`);
     };
 
@@ -66,8 +67,12 @@ export default function UsersIndex({ users, roles, applicationPasswords }: Users
 
     return (
         <AdminLayout
-            title="Users & Application Passwords"
-            subtitle="WordPress-compatible RBAC roles and SHA-256 hashed Bearer tokens for /api/v1"
+            title={canManageUsers ? 'Users & Application Passwords' : 'Application Passwords'}
+            subtitle={
+                canManageUsers
+                    ? 'WordPress-compatible RBAC roles and SHA-256 hashed Bearer tokens for /api/v1'
+                    : 'Your SHA-256 hashed Bearer tokens for /api/v1'
+            }
         >
             {newAppPassword && (
                 <div className="mb-6 rounded-xl border border-brand-300 bg-brand-50 p-4">
@@ -90,132 +95,132 @@ export default function UsersIndex({ users, roles, applicationPasswords }: Users
                 </div>
             )}
 
-            <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
-                {/* Users Table */}
-                <section className="rounded-xl border border-slate-200 bg-white shadow-2xs">
-                    <div className="border-b border-slate-100 px-5 py-3.5">
-                        <h2 className="text-sm font-semibold text-slate-900">Team Members ({users.length})</h2>
-                    </div>
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                            <thead className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-                                <tr>
-                                    <th className="px-4 py-2.5">User</th>
-                                    <th className="px-4 py-2.5">Username</th>
-                                    <th className="px-4 py-2.5">Role</th>
-                                    <th className="px-4 py-2.5 text-right">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {users.map((u) => (
-                                    <tr key={u.id}>
-                                        <td className="px-4 py-3">
-                                            <div className="font-semibold text-slate-900">{u.name}</div>
-                                            <div className="text-slate-500">{u.email}</div>
-                                        </td>
-                                        <td className="px-4 py-3 font-mono text-slate-600">@{u.username}</td>
-                                        <td className="px-4 py-3">
-                                            <select
-                                                value={u.role}
-                                                onChange={(e) => updateRole(u, e.target.value)}
-                                                className="rounded-md border border-slate-200 px-2 py-1 text-xs"
-                                            >
-                                                {roles.map((role) => (
-                                                    <option key={role} value={role}>
-                                                        {role}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </td>
-                                        <td className="px-4 py-3 text-right">
-                                            {u.id !== page.props.auth?.user.id && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => deleteUser(u)}
-                                                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                                    title="Remove user"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
-                                            )}
-                                        </td>
+            {canManageUsers && (
+                <div className="mb-6 grid gap-6 lg:grid-cols-[1fr_340px]">
+                    {/* Users Table */}
+                    <section className="rounded-xl border border-slate-200 bg-white shadow-2xs">
+                        <div className="border-b border-slate-100 px-5 py-3.5">
+                            <h2 className="text-sm font-semibold text-slate-900">Team Members ({users.length})</h2>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                                    <tr>
+                                        <th className="px-4 py-2.5">User</th>
+                                        <th className="px-4 py-2.5">Username</th>
+                                        <th className="px-4 py-2.5">Role</th>
+                                        <th className="px-4 py-2.5 text-right">Actions</th>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {users.map((u) => (
+                                        <tr key={u.id}>
+                                            <td className="px-4 py-3">
+                                                <div className="font-semibold text-slate-900">{u.name}</div>
+                                                <div className="text-slate-500">{u.email}</div>
+                                            </td>
+                                            <td className="px-4 py-3 font-mono text-slate-600">@{u.username}</td>
+                                            <td className="px-4 py-3">
+                                                <select
+                                                    value={u.role}
+                                                    disabled={u.id === page.props.auth?.user.id}
+                                                    onChange={(e) => updateRole(u, e.target.value)}
+                                                    className="rounded-md border border-slate-200 px-2 py-1 text-xs disabled:bg-slate-50"
+                                                >
+                                                    {roles.map((role) => (
+                                                        <option key={role} value={role}>
+                                                            {role}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </td>
+                                            <td className="px-4 py-3 text-right">
+                                                {u.id !== page.props.auth?.user.id && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => deleteUser(u)}
+                                                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                                        title="Remove user"
+                                                    >
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
 
-                {/* Add User Form */}
-                <form
-                    onSubmit={createUser}
-                    className="h-fit rounded-xl border border-slate-200 bg-white p-5 shadow-2xs"
-                >
-                    <div className="mb-4 flex items-center gap-2">
-                        <UserPlus className="h-4 w-4 text-brand-600" />
-                        <h2 className="text-sm font-semibold text-slate-900">Invite / Add User</h2>
-                    </div>
-                    <div className="space-y-3 text-xs">
-                        <input
-                            type="text"
-                            required
-                            placeholder="Full Name"
-                            value={userForm.data.name}
-                            onChange={(e) => userForm.setData('name', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
-                        />
-                        <input
-                            type="text"
-                            required
-                            placeholder="username"
-                            value={userForm.data.username}
-                            onChange={(e) => userForm.setData('username', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2 font-mono"
-                        />
-                        <input
-                            type="email"
-                            required
-                            placeholder="email@example.com"
-                            value={userForm.data.email}
-                            onChange={(e) => userForm.setData('email', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
-                        />
-                        <input
-                            type="password"
-                            required
-                            minLength={8}
-                            placeholder="Temporary password (min 8 chars)"
-                            value={userForm.data.password}
-                            onChange={(e) => userForm.setData('password', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
-                        />
-                        <select
-                            value={userForm.data.role}
-                            onChange={(e) => userForm.setData('role', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
-                        >
-                            {roles.map((r) => (
-                                <option key={r} value={r}>
-                                    {r}
-                                </option>
-                            ))}
-                        </select>
-                        {Object.values(userForm.errors)[0] && (
-                            <p className="text-rose-600">{Object.values(userForm.errors)[0]}</p>
-                        )}
-                        <button
-                            type="submit"
-                            disabled={userForm.processing}
-                            className="w-full rounded-lg bg-brand-600 py-2 font-semibold text-white hover:bg-brand-700"
-                        >
-                            Create User
-                        </button>
-                    </div>
-                </form>
-            </div>
+                    {/* Add User Form */}
+                    <form
+                        onSubmit={createUser}
+                        className="h-fit rounded-xl border border-slate-200 bg-white p-5 shadow-2xs"
+                    >
+                        <div className="mb-4 flex items-center gap-2">
+                            <UserPlus className="h-4 w-4 text-brand-600" />
+                            <h2 className="text-sm font-semibold text-slate-900">Invite / Add User</h2>
+                        </div>
+                        <div className="space-y-3 text-xs">
+                            <input
+                                type="text"
+                                required
+                                placeholder="Full Name"
+                                value={userForm.data.name}
+                                onChange={(e) => userForm.setData('name', e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                            />
+                            <input
+                                type="text"
+                                required
+                                placeholder="username"
+                                value={userForm.data.username}
+                                onChange={(e) => userForm.setData('username', e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2.5 py-2 font-mono"
+                            />
+                            <input
+                                type="email"
+                                required
+                                placeholder="email@example.com"
+                                value={userForm.data.email}
+                                onChange={(e) => userForm.setData('email', e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                            />
+                            <input
+                                type="password"
+                                required
+                                minLength={8}
+                                placeholder="Temporary password (min 8 chars)"
+                                value={userForm.data.password}
+                                onChange={(e) => userForm.setData('password', e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                            />
+                            <select
+                                value={userForm.data.role}
+                                onChange={(e) => userForm.setData('role', e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 px-2.5 py-2"
+                            >
+                                {roles.map((r) => (
+                                    <option key={r} value={r}>
+                                        {r}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="submit"
+                                disabled={userForm.processing}
+                                className="w-full rounded-lg bg-brand-600 py-2 font-semibold text-white hover:bg-brand-700"
+                            >
+                                Create User
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
 
             {/* Application Passwords */}
-            <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <div className="mb-4 flex items-center gap-2">
                     <KeyRound className="h-4 w-4 text-brand-600" />
                     <div>

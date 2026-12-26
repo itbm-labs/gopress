@@ -438,10 +438,18 @@ export default function SettingsIndex({ site, pages, webhooks, privacyRequests }
                                         <div>
                                             <div className="font-semibold text-slate-900">{req.email}</div>
                                             <div className="font-mono text-[11px] text-slate-500">
-                                                {req.request_type} · {req.status}
-                                                {req.artifact_path ? ` · ${req.artifact_path}` : ''}
+                                                {req.request_type} · {new Date(req.created_at).toLocaleString()}
                                             </div>
                                         </div>
+                                        {req.download_url && (
+                                            <a
+                                                href={req.download_url}
+                                                className="ml-auto inline-flex items-center gap-1 font-semibold text-brand-600 hover:underline"
+                                            >
+                                                <Download className="h-3.5 w-3.5" />
+                                                Download
+                                            </a>
+                                        )}
                                         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-slate-700">
                                             {req.status}
                                         </span>

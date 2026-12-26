@@ -2,7 +2,6 @@ package admin
 
 import (
 	"go.laravel.com/auth"
-	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
@@ -73,11 +72,18 @@ type CustomizeThemeForm struct {
 	CustomCSS string            `json:"custom_css"`
 }
 
+func (f *CustomizeThemeForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Overrides, rule.Max(100)),
+		rule.Field(&f.CustomCSS, rule.Max(65536)),
+	)
+}
+
 func ThemesCustomize(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.SwitchThemes()); err != nil {
 		return web.Fail(err)
 	}
-	form, err := r.Bind[CustomizeThemeForm]()
+	form, err := r.Validate[CustomizeThemeForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -123,8 +129,8 @@ func PluginsIndex(r *web.Request) *web.Response {
 			"permissions": m.Permissions,
 			"hooks":       m.Hooks,
 			"post_types":  m.PostTypes,
-			"active":      activeMap[m.ID] || mgr.IsRunning(m.ID),
-			"running":     mgr.IsRunning(m.ID),
+			"active":      activeMap[m.ID],
+			"running":     activeMap[m.ID] && mgr.IsRunning(m.ID),
 			"health":      healthMap[m.ID],
 		})
 	}
@@ -162,6 +168,9 @@ func PluginsActivate(r *web.Request) *web.Response {
 	if err := actions.RecordPluginActivation(r, site.ID, manifest); err != nil {
 		return web.Fail(err)
 	}
+	if err := actions.SyncPlugins(r); err != nil {
+		return web.Fail(err)
+	}
 	_ = event.Dispatch(r, events.PluginStateChanged{SiteID: site.ID, PluginID: manifest.ID, Active: true})
 
 	inertia.Flash(r, "toast", "Plugin activated: "+manifest.Name)
@@ -178,13 +187,13 @@ func PluginsDeactivate(r *web.Request) *web.Response {
 	}
 	site := multisite.Current(r)
 
-	services.From(r).Plugins.Deactivate(form.PluginID)
-	_, _ = db.Table("plugins").
-		WhereEq("site_id", site.ID).
-		WhereEq("plugin_id", form.PluginID).
-		Update(r, db.Values{"active": false})
-
-	_ = options.PurgePageCache(r, site.ID)
+	if err := actions.RecordPluginDeactivation(r, site.ID, form.PluginID); err != nil {
+		return web.Fail(err)
+	}
+	// Other sites can still use the plugin, so let the sync decide if its process stops.
+	if err := actions.SyncPlugins(r); err != nil {
+		return web.Fail(err)
+	}
 	_ = event.Dispatch(r, events.PluginStateChanged{SiteID: site.ID, PluginID: form.PluginID, Active: false})
 
 	inertia.Flash(r, "toast", "Plugin deactivated: "+form.PluginID)
