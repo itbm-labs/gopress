@@ -77,6 +77,20 @@ function getCookie(name: string): string {
     return match ? decodeURIComponent(match[1]) : '';
 }
 
+/** Sends a background request that must not go through an Inertia visit. */
+function postJSON(url: string, body: object, init: RequestInit = {}): Promise<Response> {
+    return fetch(url, {
+        ...init,
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-XSRF-TOKEN': getCookie('XSRF-TOKEN'),
+            Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+    });
+}
+
 export default function Editor({
     post,
     postLock,
@@ -138,18 +152,10 @@ export default function Editor({
         const interval = window.setInterval(async () => {
             if (!dirtyRef.current) return;
             try {
-                const res = await fetch(`/admin/posts/${post.id}/autosave`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-XSRF-TOKEN': getCookie('XSRF-TOKEN'),
-                        Accept: 'application/json',
-                    },
-                    body: JSON.stringify({
-                        title: payloadRef.current.title,
-                        excerpt: payloadRef.current.excerpt,
-                        content_blocks: payloadRef.current.content_blocks,
-                    }),
+                const res = await postJSON(`/admin/posts/${post.id}/autosave`, {
+                    title: payloadRef.current.title,
+                    excerpt: payloadRef.current.excerpt,
+                    content_blocks: payloadRef.current.content_blocks,
                 });
                 if (res.ok) {
                     setAutosaveStatus(`Autosaved ${new Date().toLocaleTimeString()}`);
@@ -162,15 +168,7 @@ export default function Editor({
         return () => {
             window.clearInterval(interval);
             // Release lock best-effort on unmount.
-            void fetch(`/admin/posts/${post.id}/lock`, {
-                method: 'POST',
-                keepalive: true,
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-XSRF-TOKEN': getCookie('XSRF-TOKEN'),
-                },
-                body: JSON.stringify({ release: true }),
-            });
+            postJSON(`/admin/posts/${post.id}/lock`, { release: true }, { keepalive: true }).catch(() => {});
         };
     }, [isNew, post.id]);
 
@@ -250,6 +248,20 @@ export default function Editor({
         );
     };
 
+    // The server decides these fields: it makes slugs unique, sets the publication date and
+    // moves the status through the approval workflow. The page keeps its state across a
+    // save, so copy them back. Otherwise the next save sends the old values again.
+    const syncServerFields = (page: { props: object }) => {
+        const saved = (page.props as EditorProps).post;
+        if (!saved) return;
+        setPayload((prev) => ({
+            ...prev,
+            status: saved.status,
+            slug: saved.slug,
+            published_at: toLocalDateTimeValue(saved.published_at),
+        }));
+    };
+
     const submitWithStatus = (overrideStatus?: string) => {
         const body = JSON.parse(JSON.stringify(overrideStatus ? { ...data, status: overrideStatus } : data)) as Record<
             string,
@@ -258,9 +270,10 @@ export default function Editor({
         const options = {
             onStart: () => setProcessing(true),
             onFinish: () => setProcessing(false),
-            onSuccess: () => {
+            onSuccess: (page: { props: object }) => {
                 setIsDirty(false);
                 setErrors({});
+                syncServerFields(page);
             },
             onError: (errs: Record<string, string>) => setErrors(errs),
         };
@@ -272,25 +285,18 @@ export default function Editor({
     };
 
     const handleTakeOverLock = async () => {
-        await fetch(`/admin/posts/${post.id}/lock`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-XSRF-TOKEN': getCookie('XSRF-TOKEN'),
-            },
-            body: JSON.stringify({ take_over: true }),
-        });
+        await postJSON(`/admin/posts/${post.id}/lock`, { take_over: true });
         setLockBannerDismissed(true);
         router.reload({ only: ['postLock'] });
     };
 
     const handleApproval = (approved: boolean) => {
-        router.post(`/admin/posts/${post.id}/approval`, { approved, notes: '' });
+        router.post(`/admin/posts/${post.id}/approval`, { approved, notes: '' }, { onSuccess: syncServerFields });
     };
 
     const handleRestoreRevision = (revId: number) => {
         if (!window.confirm('Restore this revision as the current document content?')) return;
-        router.post(`/admin/posts/${post.id}/revisions/${revId}/restore`);
+        router.post(`/admin/posts/${post.id}/revisions/${revId}/restore`, {}, { preserveState: false });
     };
 
     const toggleTerm = (termId: number) => {
@@ -602,6 +608,9 @@ export default function Editor({
                                         onChange={(e) => form.setData('published_at', e.target.value)}
                                         className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
                                     />
+                                    {form.errors.published_at && (
+                                        <p className="mt-1 text-xs text-rose-600">{form.errors.published_at}</p>
+                                    )}
                                 </div>
 
                                 <div>
