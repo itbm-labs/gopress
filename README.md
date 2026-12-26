@@ -17,7 +17,7 @@
 - **Headless REST API (`/api/v1`) & Webhooks**: Complete JSON API with public reads, Bearer-authenticated CRUD, `PATCH` partial updates preserving omitted fields (`validation.Sometimes[T]`), and HMAC-SHA256 signed outgoing webhooks.
 - **Durable Workflows & Async Jobs**: Built-in `PublishScheduledPost` (multi-day durable sleep), `EditorialApproval` (human-in-the-loop approve/reject), `GDPRPrivacyWorkflow` (ZIP export & comment anonymization), and `ProcessMediaAttachment` (dominant color extraction and Catmull-Rom thumbnails without EXIF metadata).
 - **Native Multisite (`/network/admin`)**: Host and subdirectory-path tenant routing (`Site` context isolation across posts, media storage prefixes, options, themes, and page caches).
-- **WordPress WXR 1.2 Migration & Built-In CLI**: Streaming WXR 1.2 XML import/export and 14 compiled WP-CLI-equivalent subcommands (`user:create`, `site:create`, `theme:activate`, `plugin:*`, `search-replace`, `cache:flush`, `import:wxr`, `export:wxr`, `health:check`).
+- **WordPress WXR 1.2 Migration & Built-In CLI**: Streaming WXR 1.2 XML import/export and 15 compiled WP-CLI-equivalent subcommands (`user:create`, `user:password`, `site:create`, `theme:activate`, `plugin:*`, `search-replace`, `cache:flush`, `import:wxr`, `export:wxr`, `health:check`).
 - **Multi-Database Support**: Portable schema migrations supporting **PostgreSQL**, **MySQL / MariaDB**, and **SQLite**.
 
 ---
@@ -55,9 +55,7 @@ Visit:
 - **REST API v1**: `http://127.0.0.1:8000/api/v1/site`
 - **RSS / Sitemap**: `http://127.0.0.1:8000/feed` · `http://127.0.0.1:8000/sitemap.xml`
 
-**Default Seeded Super Admin Credentials** *(change immediately in production)*:
-- Email: `admin@gopress.local`
-- Password: `password`
+**Super Admin account**: the email address is `admin@gopress.local`. `db:seed` makes a random password and shows it one time. If you lose the password, set a new one with `go run . user:password admin`.
 
 ### Local Development with Hot Reload
 
@@ -96,7 +94,7 @@ Compile once (`go build -o gopress .`) and run any command directly from the sin
 | --- | --- |
 | `./gopress serve` | Start the HTTP server |
 | `./gopress queue:work` | Run background media, webhook, and WXR jobs |
-| `./gopress schedule:run` | Run due recurring maintenance tasks (e.g., 30-day trash purge) |
+| `./gopress schedule:run` | Run due recurring tasks. Run it each minute, because it also publishes scheduled posts |
 | `./gopress plugin:list` | List discovered gRPC plugins and activation status |
 | `./gopress plugin:install <dir\|zip>` | Install a plugin bundle into `./plugins/` |
 | `./gopress plugin:activate <id>` | Activate a plugin for a site (`--site=<id>`) |
@@ -104,11 +102,12 @@ Compile once (`go build -o gopress .`) and run any command directly from the sin
 | `./gopress theme:list` | List installed parent/child themes |
 | `./gopress theme:activate <slug>` | Switch active site theme and flush caches |
 | `./gopress user:create <user> <email>` | Create a user (`--role=editor --name=... --password=...`) |
+| `./gopress user:password <user\|email>` | Set a new password (`--password=...`, or a random one) |
 | `./gopress site:list` | List multisite tenants |
 | `./gopress site:create <domain> <name>` | Provision a new multisite tenant (`--path=/ --theme=...`) |
 | `./gopress import:wxr <file.xml>` | Import a WordPress WXR 1.2 export (`--site=<id> --sync=false`) |
 | `./gopress export:wxr <out.xml>` | Export a site to WordPress WXR 1.2 XML |
-| `./gopress search-replace <old> <new>` | JSON-aware search & replace across posts, blocks, and options (`--dry-run`) |
+| `./gopress search-replace <old> <new>` | Replace text in posts, terms, menus, comments, options, and site settings (`--dry-run`) |
 | `./gopress cache:flush` | Flush options cache, anonymous page cache, and compiled themes |
 | `./gopress health:check` | Run runtime, DB, cache, queue, and plugin health diagnostics |
 

@@ -80,9 +80,12 @@ Powered by Laravel Go's durable workflow engine and queue workers:
 
 - **`PublishScheduledPost`**: Persists a durable `SleepUntil(PublishAt)` across restarts and deploys, then verifies the post is still `future` before publishing, dispatching `PostPublished`, and purging caches.
 - **`EditorialApproval`**: Suspends on a typed `workflow.Token[ApprovalDecision]` (`WaitWithin`) until an Editor or Admin approves (publishes) or rejects (returns to draft) from the Block Editor.
-- **`GDPRPrivacyWorkflow`**: Builds a personal-data ZIP archive on local storage and emails a download notification (`export`), or anonymizes user comments to `Anonymous` / `erased@anonymous.invalid` (`erase`).
+- **`GDPRPrivacyWorkflow`**: Builds a personal-data ZIP archive on local storage and emails a signed download link that is valid for 7 days (`export`), or anonymizes user comments to `Anonymous` / `erased@anonymous.invalid` (`erase`).
 - **`ProcessMediaAttachment`**: Extracts a dominant hex color and generates responsive `thumbnail`, `medium`, and `large` variants, without EXIF metadata, using `golang.org/x/image/draw.CatmullRom`.
-- **`DispatchPluginEvent`**: Fans CMS events out to active gRPC plugins and HMAC-SHA256 signed outgoing webhooks.
+- **`DispatchPluginEvent`**: Sends CMS events to active gRPC plugins, and queues a `DeliverWebhook` job for each webhook.
+- **`DeliverWebhook`**: Sends one HMAC-SHA256 signed event to one webhook. If the receiver does not reply with a success status, GoPress tries again, to a maximum of 5 attempts.
+- **`PublishDuePosts`**: Runs each minute. It publishes scheduled posts that have no workflow, such as imported posts.
+- **`PurgePrivacyExports`**: Scheduled daily at 03:15 UTC to delete personal data archives that are older than 7 days.
 - **`PurgeTrashedPosts`**: Scheduled daily at 03:00 UTC (`commands/schedule.go`) to permanently delete trashed posts older than 30 days.
 
 ### 6. Real-Time Collaboration (`events/`, `routes/channels.go`)

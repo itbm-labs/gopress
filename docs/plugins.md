@@ -7,7 +7,8 @@ A GoPress plugin is a separate program. GoPress starts it as a subprocess and co
 ## Architecture
 
 1. **Discovery**: GoPress examines each subdirectory of `GOPRESS_PLUGINS_DIR` (default `./plugins/`) for a valid `manifest.json` file. It ignores directories whose names start with a period.
-2. **Activation**: When you activate a plugin on the `/admin/plugins` page, the server starts the plugin immediately. A server restart is not necessary.
+2. **Activation**: When you activate a plugin on the `/admin/plugins` page, the server starts the plugin immediately. A server restart is not necessary. Each other server process and queue worker examines the database every 15 seconds and starts the plugin too. The same applies to activation from the command line.
+   - A plugin is active for each site separately. One process of the plugin serves all sites where the plugin is active. GoPress does not call the plugin for other sites, and `HostService` refuses calls about them.
 3. **gRPC in two directions**, defined in [`plugin.proto`](../proto/plugin/v1/plugin.proto):
    - GoPress calls the plugin through `PluginService`: `Init`, `RenderBlocks`, `ApplyFilter`, `HandleEvent`, and `HandleHTTP`.
    - The plugin calls GoPress through `HostService`: `GetOption`, `SetOption`, `QueryPosts`, and `UpsertPost`.
@@ -74,14 +75,26 @@ plugins/
 
 | Permission | Allows |
 | --- | --- |
-| `options:read` | `GetOption`, for all options of the site. |
+| `options:read` | `GetOption`, for keys that start with `<plugin-id>:`. |
+| `options:read:core` | `GetOption` for all keys. The plugin must also have `options:read`. |
 | `options:write` | `SetOption`, for keys that start with `<plugin-id>:`. |
 | `options:write:core` | `SetOption` for all keys. The plugin must also have `options:write`. |
 | `posts:read` | `QueryPosts`. |
 | `posts:write:<type>` | `UpsertPost` for one post type, for example `posts:write:announcement`. |
-| `posts:write` | `UpsertPost` for all post types. |
+| `posts:write` | `UpsertPost` for all post types, except attachments. |
 
 `GetOption` and `SetOption` do not add the `<plugin-id>:` prefix. Write the full key, for example `gopress.hello-banner:message`.
+
+`UpsertPost` sanitises the content, makes the slug unique, and adds the metadata to the existing metadata.
+
+### Environment variables
+
+A plugin does not receive the environment variables of the server, because they contain secrets such as `APP_KEY` and the database password. It receives only these variables:
+
+- Variables that programs need to operate, such as `PATH`, `HOME`, `TZ`, `LANG`, and the proxy and TLS certificate variables.
+- Variables whose names start with `GOPRESS_PLUGIN_ENV_`. Use this prefix to give a setting to plugins. All plugins can read these variables.
+
+> **Warning:** A plugin is not in a sandbox. It runs with the operating system account of the server, so it can read the files that the server can read, including `.env`. Install only plugins that you trust.
 
 ### Hooks
 
