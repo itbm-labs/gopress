@@ -23,6 +23,7 @@ var All = []laravel.Listener{
 	laravel.Listen(OnPostPublished),
 	laravel.Listen(OnCommentPosted),
 	laravel.Listen(OnUserRegistered),
+	laravel.Listen(OnAttachmentStored),
 }
 
 func OnPostPublished(ctx context.Context, e events.PostPublished) error {
@@ -78,5 +79,15 @@ func OnUserRegistered(ctx context.Context, e events.UserRegistered) error {
 		EventName:   "user.registered",
 		PayloadJSON: payload,
 	})
+	return err
+}
+
+// OnAttachmentStored queues the work that makes the resized copies of an image.
+func OnAttachmentStored(ctx context.Context, e events.AttachmentStored) error {
+	att, err := model.Find[models.Post](ctx, e.AttachmentID)
+	if err != nil {
+		return err
+	}
+	_, err = queue.Dispatch(ctx, jobs.ProcessMediaAttachment{Attachment: att})
 	return err
 }

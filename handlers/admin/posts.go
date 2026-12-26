@@ -393,8 +393,7 @@ func PostsRestoreRevision(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 	post.Title = rev.Title
 	post.Excerpt = rev.Excerpt
-	trusted := user.IsAdmin() && rev.Author.IsAdmin()
-	actions.SetPostBlocks(r, site, &post, rev.ContentBlocks.V, trusted)
+	actions.SetPostBlocks(r, site, &post, rev.ContentBlocks.V, user.IsAdmin())
 	if err := actions.SavePost(r, &post, user, nil); err != nil {
 		return web.Fail(err)
 	}

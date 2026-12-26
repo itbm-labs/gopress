@@ -82,7 +82,7 @@ func database(ctx context.Context) error {
 	siteUser := models.SiteUser{
 		SiteID: site.ID,
 		UserID: admin.ID,
-		Role:   models.RoleSuperAdmin,
+		Role:   models.RoleAdministrator,
 	}
 	if err := model.Create(ctx, &siteUser); err != nil {
 		return err

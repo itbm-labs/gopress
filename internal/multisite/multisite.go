@@ -18,9 +18,9 @@ import (
 
 type siteContextKey struct{}
 
-// WithSite attaches a resolved site to ctx.
+// WithSite attaches a resolved site, and the roles of its users, to ctx.
 func WithSite(ctx context.Context, site models.Site) context.Context {
-	return context.WithValue(ctx, siteContextKey{}, site)
+	return context.WithValue(models.WithSiteRoles(ctx, site.ID), siteContextKey{}, site)
 }
 
 // FromContext retrieves the current site from ctx.

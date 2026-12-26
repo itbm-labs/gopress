@@ -84,8 +84,11 @@ func (cmd *ImportWXR) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 
-	c.Successf("Imported WXR into site %d (%s): %d authors, %d terms, %d posts, %d comments.",
-		site.ID, site.Name, summary.Authors, summary.Terms, summary.Posts, summary.Comments)
+	c.Successf("Imported WXR into site %d (%s): %d authors, %d terms, %d posts, %d comments, %d media files.",
+		site.ID, site.Name, summary.Authors, summary.Terms, summary.Posts, summary.Comments, summary.Media)
+	if summary.MediaFailed > 0 {
+		c.Warnf("%d media files could not be imported. The log shows the reason for each one.", summary.MediaFailed)
+	}
 	return nil
 }
 

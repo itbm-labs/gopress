@@ -2,13 +2,15 @@ import { Link, router, useForm } from '@inertiajs/react';
 import { Check, Image as ImageIcon, Trash2, Upload, X } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import AdminLayout from '@/layouts/AdminLayout';
+import { megabytes } from '@/text';
 import { metaStr, type Paginator, type Post } from '@/types/cms';
 
 interface MediaIndexProps {
     media: Paginator<Post>;
+    storage: { used_bytes: number; quota_mb: number };
 }
 
-export default function MediaIndex({ media }: MediaIndexProps) {
+export default function MediaIndex({ media, storage }: MediaIndexProps) {
     const uploadForm = useForm<{ file: File | null; title: string; alt_text: string }>({
         file: null,
         title: '',
@@ -56,7 +58,7 @@ export default function MediaIndex({ media }: MediaIndexProps) {
     return (
         <AdminLayout
             title="Media Library"
-            subtitle={`${media.total} attachments · Responsive thumbnails without EXIF metadata`}
+            subtitle={`${media.total} attachments · ${megabytes(storage.used_bytes)} of ${storage.quota_mb} MB used`}
         >
             <form onSubmit={handleUpload} className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <h2 className="mb-3 text-sm font-semibold text-slate-900">Upload New Media</h2>

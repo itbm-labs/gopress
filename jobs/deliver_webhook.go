@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/queue"
 
 	"github.com/itbm-labs/gopress/models"
+	"github.com/itbm-labs/gopress/services"
 )
 
 // DeliverWebhook posts an event to one webhook, signed with HMAC-SHA256. Each webhook
@@ -43,7 +44,7 @@ func (j DeliverWebhook) Handle(ctx context.Context) error {
 		mac.Write(j.PayloadJSON)
 		req = req.Header("X-GoPress-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	resp, err := req.Body(j.PayloadJSON, "application/json").Post(ctx, wh.URL)
+	resp, err := req.Transport(services.From(ctx).OutboundHTTP).Body(j.PayloadJSON, "application/json").Post(ctx, wh.URL)
 	if err == nil {
 		err = resp.EnsureSuccessful()
 	}

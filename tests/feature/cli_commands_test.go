@@ -23,8 +23,9 @@ func TestCLICommandsUserSiteThemeSearchReplaceAndWXR(t *testing.T) {
 	client.AssertDatabaseHas("users", db.Values{
 		"username": "jdoe",
 		"email":    "jdoe@example.com",
-		"role":     string(models.RoleEditor),
+		"role":     string(models.RoleSubscriber), // the account has no role on the network
 	})
+	client.AssertDatabaseHas("site_users", db.Values{"site_id": seededSite(t, client).ID, "role": string(models.RoleEditor)})
 
 	// 2. site:create and site:list manage multisite tenants.
 	client.Command("site:create docs.gopress.test \"GoPress Docs\" --theme=starter-folio-dark").

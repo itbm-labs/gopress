@@ -17,10 +17,12 @@ import (
 	"go.laravel.com/workflow"
 
 	"github.com/itbm-labs/gopress/actions"
+	"github.com/itbm-labs/gopress/internal/media"
 	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/wxr"
 	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/models"
+	"github.com/itbm-labs/gopress/services"
 	"github.com/itbm-labs/gopress/workflows"
 )
 
@@ -154,6 +156,9 @@ func WebhooksStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	if err := services.From(r).Outbound.CheckURL(form.URL); err != nil {
+		return web.Invalid("url", "Enter a public http or https address. Webhooks cannot call internal network addresses.")
+	}
 	evts := form.Events
 	if len(evts) == 0 {
 		evts = []string{"post.published", "comment.created"}
@@ -270,8 +275,14 @@ func PrivacyRequestStore(r *web.Request) *web.Response {
 	site := multisite.Current(r)
 	var uid *int64
 	if u, err := model.Query[models.User]().WhereEq("email", form.Email).First(r); err == nil {
-		id := u.ID
-		uid = &id
+		// Accounts belong to the network, but an administrator manages only one site.
+		member, err := actions.IsMember(r, site.ID, u.ID)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if member || models.CurrentUser(r).IsSuperAdmin() {
+			uid = &u.ID
+		}
 	}
 
 	reqRecord := models.PrivacyRequest{
@@ -310,8 +321,15 @@ func NetworkIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	usage := make(map[int64]int64, len(sites))
+	for _, site := range sites {
+		if usage[site.ID], err = media.Usage(r, site.ID); err != nil {
+			return web.Fail(err)
+		}
+	}
 	return inertia.Render("Admin/Network/Index", inertia.Props{
-		"sites": sites,
+		"sites":        sites,
+		"storageBytes": usage,
 	})
 }
 

@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"slices"
 	"sync"
 
@@ -19,6 +18,9 @@ const (
 	RoleContributor   Role = "contributor"
 	RoleSubscriber    Role = "subscriber"
 )
+
+// SiteRoles lists the roles that somebody can have on one site.
+var SiteRoles = []Role{RoleAdministrator, RoleEditor, RoleAuthor, RoleContributor, RoleSubscriber}
 
 // AllRoles lists all built-in roles ordered from highest to lowest privilege.
 var AllRoles = []Role{
@@ -130,8 +132,10 @@ func RoleCapabilities(role Role) []string {
 		base = author
 	case RoleContributor:
 		base = contributor
-	default:
+	case RoleSubscriber:
 		base = subscriber
+	default:
+		return nil
 	}
 
 	customCapMu.RLock()
@@ -152,17 +156,17 @@ func RoleCapabilities(role Role) []string {
 
 // RequireCapability creates an auth.Ability that checks a named capability.
 func RequireCapability(capability string) auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		if user.Can(capability) {
 			return nil
 		}
 		return auth.Deny("Missing required capability: " + capability)
-	}
+	})
 }
 
 // AccessAdmin checks whether a user may enter the /admin dashboard.
 func AccessAdmin() auth.Ability[User] {
-	return func(_ context.Context, user *User) error {
+	return ability(func(user *User) error {
 		return auth.Allow(user.Can(CapEditPosts) || user.Can(CapManageOptions) || user.Can(CapRead))
-	}
+	})
 }

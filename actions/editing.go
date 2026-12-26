@@ -228,7 +228,8 @@ func DeleteAttachment(ctx context.Context, att *models.Post) error {
 }
 
 // SetPostBlocks replaces a post's content and renders its HTML. Raw HTML is kept only
-// when trusted is true, which requires every author of nodes to be an administrator.
+// when trusted is true, which requires that an administrator saves the post. Other people
+// can store only sanitized blocks, so an administrator never makes their raw HTML live.
 func SetPostBlocks(ctx context.Context, site models.Site, post *models.Post, nodes []models.BlockNode, trusted bool) {
 	if !trusted {
 		nodes = blocks.SanitizeRawBlocks(nodes)

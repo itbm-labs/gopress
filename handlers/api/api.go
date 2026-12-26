@@ -65,7 +65,7 @@ func optionalBearerUser(r *web.Request) *models.User {
 	if err != nil {
 		return nil
 	}
-	return u
+	return models.OnSite(r, u, multisite.Current(r).ID)
 }
 
 func Version(*web.Request) *web.Response {
@@ -630,7 +630,7 @@ func UsersIndex(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageUsers()); err != nil {
 		return web.Fail(err)
 	}
-	users, err := model.Query[models.User]().OrderBy("id").Get(r)
+	users, err := actions.SiteMembers(r, multisite.Current(r).ID)
 	if err != nil {
 		return web.Fail(err)
 	}

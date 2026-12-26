@@ -1,11 +1,13 @@
 package factories
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"go.laravel.com/db"
 	"go.laravel.com/factory"
+	"go.laravel.com/model"
 
 	"github.com/itbm-labs/gopress/models"
 )
@@ -20,7 +22,16 @@ var User = factory.New(func(fake *factory.Faker) models.User {
 		Role:            models.RoleAuthor,
 		Locale:          "en",
 	}
-})
+}).AfterCreating(joinPrimarySite)
+
+// joinPrimarySite gives a new user their role on the primary site, when one exists.
+func joinPrimarySite(ctx context.Context, u *models.User) error {
+	sites, err := model.Query[models.Site]().WhereEq("is_primary", true).Limit(1).Get(ctx)
+	if err != nil || len(sites) == 0 || u.Role == models.RoleSuperAdmin {
+		return err
+	}
+	return model.Create(ctx, &models.SiteUser{SiteID: sites[0].ID, UserID: u.ID, Role: u.Role})
+}
 
 func Administrator(_ *factory.Faker, u *models.User) { u.Role = models.RoleAdministrator }
 func Editor(_ *factory.Faker, u *models.User)        { u.Role = models.RoleEditor }
