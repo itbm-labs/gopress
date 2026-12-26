@@ -25,7 +25,7 @@ func Dashboard(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	site := multisite.Current(r)
-	seesContent := models.CurrentUser(r).Can(models.CapEditPosts)
+	user := models.CurrentUser(r)
 
 	return inertia.Render("Admin/Dashboard", inertia.Props{
 		"site": site,
@@ -49,10 +49,14 @@ func Dashboard(r *web.Request) *web.Response {
 			}, nil
 		}),
 		"recentPosts": inertia.Defer(func(ctx context.Context) ([]models.Post, error) {
-			if !seesContent {
+			if !user.Can(models.CapEditPosts) {
 				return []models.Post{}, nil
 			}
-			return model.Query[models.Post]().
+			q := model.Query[models.Post]()
+			if !user.Can(models.CapEditOthersPosts) {
+				q = q.WhereEq("author_id", user.ID)
+			}
+			return q.
 				WhereEq("site_id", site.ID).
 				WhereIn("post_type", []string{"post", "page"}).
 				WhereNe("status", models.PostStatusTrash).
@@ -62,7 +66,7 @@ func Dashboard(r *web.Request) *web.Response {
 				Get(ctx)
 		}),
 		"recentComments": inertia.Defer(func(ctx context.Context) ([]models.Comment, error) {
-			if !seesContent {
+			if !user.Can(models.CapModerateComments) {
 				return []models.Comment{}, nil
 			}
 			return model.Query[models.Comment]().

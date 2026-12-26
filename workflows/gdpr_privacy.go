@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -13,6 +14,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
 	"go.laravel.com/storage"
+	"go.laravel.com/urls"
 	"go.laravel.com/workflow"
 
 	"github.com/itbm-labs/gopress/jobs"
@@ -37,9 +39,8 @@ func (w GDPRPrivacyWorkflow) Handle(run *workflow.Run) error {
 		if err != nil {
 			return models.PrivacyRequest{}, err
 		}
-		rec.Status = "processing"
-		_ = model.Save(ctx, &rec)
-		return rec, nil
+		err = model.Update(ctx, &rec, db.Values{"status": "processing"})
+		return rec, err
 	})
 	if err != nil {
 		return err
@@ -87,13 +88,16 @@ func (w GDPRPrivacyWorkflow) Handle(run *workflow.Run) error {
 		if err != nil {
 			return err
 		}
-		now := date.Now(ctx)
-		rec.Status = "completed"
-		rec.CompletedAt = &now
+		values := db.Values{"status": "completed", "completed_at": date.Now(ctx)}
+		downloadURL := ""
 		if artifactPath != "" {
-			rec.ArtifactPath = &artifactPath
+			values["artifact_path"] = artifactPath
+			downloadURL, err = urls.TemporarySignedRoute(ctx, "privacy.export", models.PrivacyExportLifetime, "request", rec.ID)
+			if err != nil {
+				return err
+			}
 		}
-		if err := model.Save(ctx, &rec); err != nil {
+		if err := model.Update(ctx, &rec, values); err != nil {
 			return err
 		}
 
@@ -105,15 +109,21 @@ func (w GDPRPrivacyWorkflow) Handle(run *workflow.Run) error {
 		return mail.To(mail.Addr(rec.Email)).Send(ctx, mails.PrivacyExportReady{
 			SiteName:    siteName,
 			RequestType: rec.RequestType,
-			DownloadURL: artifactPath,
+			DownloadURL: downloadURL,
 		})
 	})
+}
+
+// Failed shows administrators that a request needs their attention.
+func (w GDPRPrivacyWorkflow) Failed(ctx context.Context, _ error) error {
+	_, err := db.Table("privacy_requests").WhereEq("id", w.RequestID).Update(ctx, db.Values{"status": "failed"})
+	return err
 }
 
 func compilePersonalDataZIP(ctx context.Context, req models.PrivacyRequest) (string, error) {
 	comments, err := model.Query[models.Comment]().
 		WhereEq("site_id", req.SiteID).
-		WhereEq("author_email", req.Email).
+		WhereRaw("LOWER(author_email) = ?", strings.ToLower(req.Email)).
 		OrderBy("id").
 		Get(ctx)
 	if err != nil {
@@ -121,17 +131,27 @@ func compilePersonalDataZIP(ctx context.Context, req models.PrivacyRequest) (str
 	}
 
 	var posts []models.Post
+	var profile *models.User
 	if req.UserID != nil {
-		posts, _ = model.Query[models.Post]().
+		user, err := model.Find[models.User](ctx, *req.UserID)
+		if err != nil {
+			return "", err
+		}
+		profile = &user
+		posts, err = model.Query[models.Post]().
 			WhereEq("site_id", req.SiteID).
 			WhereEq("author_id", *req.UserID).
 			OrderBy("id").
 			Get(ctx)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	bundle := map[string]any{
 		"email":       req.Email,
 		"exported_at": date.Now(ctx).UTC(),
+		"profile":     profile,
 		"comments":    comments,
 		"posts":       posts,
 	}
@@ -164,7 +184,7 @@ func erasePersonalData(ctx context.Context, req models.PrivacyRequest) error {
 	// Anonymize comments while preserving discussion thread integrity.
 	_, err := db.Table("comments").
 		WhereEq("site_id", req.SiteID).
-		WhereEq("author_email", req.Email).
+		WhereRaw("LOWER(author_email) = ?", strings.ToLower(req.Email)).
 		Update(ctx, db.Values{
 			"author_name":  "Anonymous",
 			"author_email": "erased@anonymous.invalid",

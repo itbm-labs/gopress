@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"time"
 
 	"go.laravel.com/auth"
@@ -39,6 +40,11 @@ type Site struct {
 	Settings            db.JSON[SiteSettings] `json:"settings"`
 	CreatedAt           time.Time             `json:"created_at"`
 	UpdatedAt           time.Time             `json:"updated_at"`
+}
+
+// Language returns the locale as a BCP 47 language tag, such as en-GB, for HTML and feeds.
+func (s Site) Language() string {
+	return strings.ReplaceAll(s.Locale, "_", "-")
 }
 
 type SiteUser struct {

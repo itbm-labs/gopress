@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/model"
+	"go.laravel.com/str"
 
 	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/options"
@@ -101,7 +104,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 	termIDs := map[string]int64{}
 
 	ensureTerm := func(tax models.Taxonomy, slug, name, desc string) (int64, error) {
-		slug = permalinks.Slugify(slug)
+		slug = termSlug(slug)
 		if name == "" {
 			name = slug
 		}
@@ -124,7 +127,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		t := models.Term{
 			SiteID:      site.ID,
 			TaxonomyID:  tax.ID,
-			Name:        name,
+			Name:        str.LimitWith(name, 191, ""),
 			Slug:        slug,
 			Description: desc,
 			Meta:        db.JSON[map[string]any]{V: map[string]any{}},
@@ -137,15 +140,46 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		return t.ID, nil
 	}
 
-	for _, c := range doc.Categories {
-		_, _ = ensureTerm(catTax, c.Slug, c.Name, c.Description)
+	taxonomyFor := func(slug string) (models.Taxonomy, error) {
+		switch slug {
+		case "", "category":
+			return catTax, nil
+		case "post_tag":
+			return tagTax, nil
+		}
+		return ensureTaxonomy(ctx, site.ID, str.LimitWith(slug, 100, ""), str.LimitWith(slug, 120, ""), str.LimitWith(slug, 120, ""), false)
 	}
-	for _, t := range doc.Tags {
-		_, _ = ensureTerm(tagTax, t.Slug, t.Name, t.Description)
+
+	terms := slices.Concat(doc.Categories, doc.Tags, doc.Terms)
+	for _, t := range terms {
+		if slices.Contains(internalTaxonomies, t.Taxonomy) {
+			continue
+		}
+		tax, err := taxonomyFor(t.Taxonomy)
+		if err != nil {
+			return summary, err
+		}
+		if _, err := ensureTerm(tax, t.Slug, t.Name, t.Description); err != nil {
+			return summary, err
+		}
+	}
+	// A child can come before its parent, so connect them when all of them exist.
+	for _, t := range terms {
+		id, parentID := termIDs[termKey(t.Taxonomy, termSlug(t.Slug))], termIDs[termKey(t.Taxonomy, termSlug(t.ParentSlug))]
+		if t.ParentSlug == "" || id == 0 || parentID == 0 || id == parentID {
+			continue
+		}
+		if _, err := db.Table("terms").WhereEq("id", id).WhereNull("parent_id").Update(ctx, db.Values{"parent_id": parentID}); err != nil {
+			return summary, err
+		}
 	}
 
 	// 3. Import items (posts, pages, CPTs) and comments.
 	for i, item := range doc.Items {
+		if slices.Contains(internalPostTypes, item.PostType) {
+			continue
+		}
+		item.PostType = str.LimitWith(item.PostType, 64, "")
 		authorID := fallbackAuthor.ID
 		if id, ok := authorByLogin[item.AuthorLogin]; ok {
 			authorID = id
@@ -154,7 +188,7 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		if slugSeed == "" {
 			slugSeed = item.Title
 		}
-		slug, err := EnsureUniqueSlug(ctx, site.ID, item.PostType, slugSeed, 0)
+		slug, err := permalinks.UniquePostSlug(ctx, site.ID, item.PostType, slugSeed, 0)
 		if err != nil {
 			return summary, err
 		}
@@ -162,6 +196,11 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 		meta := make(map[string]any, len(item.Meta))
 		for k, v := range item.Meta {
 			meta[k] = v
+		}
+		if history := importedSlugHistory(item.Meta); len(history) > 0 {
+			meta["_old_slugs"] = history
+		} else {
+			delete(meta, "_old_slugs")
 		}
 		cleanHTML := blocks.SanitizePostHTML(item.Content)
 		contentBlocks := []models.BlockNode{
@@ -176,15 +215,22 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 			SiteID:        site.ID,
 			AuthorID:      authorID,
 			PostType:      item.PostType,
-			Status:        normalizeWPStatus(item.Status),
+			Status:        importedStatus(item),
 			Slug:          slug,
-			Title:         item.Title,
+			Title:         str.LimitWith(item.Title, 255, ""),
 			Excerpt:       item.Excerpt,
 			ContentBlocks: db.JSON[[]models.BlockNode]{V: contentBlocks},
 			ContentHTML:   cleanHTML,
 			Meta:          db.JSON[map[string]any]{V: meta},
 			SEO:           db.JSON[models.PostSEO]{V: models.PostSEO{}},
 			CommentStatus: "open",
+		}
+		if item.CommentStatus != "" && item.CommentStatus != "open" {
+			post.CommentStatus = "closed"
+		}
+		if post.Status == models.PostStatusTrash {
+			now := date.Now(ctx)
+			post.TrashedAt = &now
 		}
 		if !item.PublishedAt.IsZero() {
 			post.PublishedAt = &item.PublishedAt
@@ -200,17 +246,18 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 
 		var postTermIDs []int64
 		for _, ic := range item.Categories {
-			tax := catTax
-			if ic.Domain == "post_tag" {
-				tax = tagTax
-			} else if ic.Domain != "category" && ic.Domain != "" {
-				if customTax, err := ensureTaxonomy(ctx, site.ID, ic.Domain, ic.Domain, ic.Domain, false); err == nil {
-					tax = customTax
-				}
+			if slices.Contains(internalTaxonomies, ic.Domain) {
+				continue
 			}
-			if tid, err := ensureTerm(tax, ic.NiceName, ic.Name, ""); err == nil && tid > 0 {
-				postTermIDs = append(postTermIDs, tid)
+			tax, err := taxonomyFor(ic.Domain)
+			if err != nil {
+				return summary, err
 			}
+			tid, err := ensureTerm(tax, ic.NiceName, ic.Name, "")
+			if err != nil {
+				return summary, err
+			}
+			postTermIDs = append(postTermIDs, tid)
 		}
 		if len(postTermIDs) > 0 {
 			_ = SyncPostTerms(ctx, &post, postTermIDs)
@@ -223,13 +270,15 @@ func ImportWXRDocument(ctx context.Context, site models.Site, doc *wxr.Document)
 				status = models.CommentStatusApproved
 			} else if cm.Approved == "spam" {
 				status = models.CommentStatusSpam
+			} else if cm.Approved == "trash" || cm.Approved == "post-trashed" {
+				status = models.CommentStatusTrash
 			}
 			c := models.Comment{
 				SiteID:      site.ID,
 				PostID:      post.ID,
-				AuthorName:  cm.AuthorName,
-				AuthorEmail: cm.AuthorEmail,
-				AuthorURL:   cm.AuthorURL,
+				AuthorName:  str.LimitWith(cm.AuthorName, 191, ""),
+				AuthorEmail: str.LimitWith(strings.ToLower(cm.AuthorEmail), 191, ""),
+				AuthorURL:   str.LimitWith(cm.AuthorURL, 255, ""),
 				Content:     blocks.SanitizeCommentHTML(cm.Content),
 				Status:      status,
 				Meta:        db.JSON[map[string]any]{V: map[string]any{}},
@@ -259,7 +308,12 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 		Description: site.Tagline,
 	}
 
-	users, err := model.Query[models.User]().OrderBy("id").Get(ctx)
+	// Accounts belong to the whole network. Export only the authors of this site.
+	authorIDs, err := db.Table("posts").WhereEq("site_id", site.ID).Distinct().Pluck[int64](ctx, "author_id")
+	if err != nil {
+		return nil, err
+	}
+	users, err := model.Query[models.User]().WhereIn("id", authorIDs).OrderBy("id").Get(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -281,6 +335,10 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 	if err != nil {
 		return nil, err
 	}
+	slugByID := make(map[int64]string, len(terms))
+	for _, t := range terms {
+		slugByID[t.ID] = t.Slug
+	}
 	for _, t := range terms {
 		taxSlug := "category"
 		if t.Taxonomy != nil {
@@ -292,10 +350,16 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 			Name:        t.Name,
 			Description: t.Description,
 		}
-		if taxSlug == "post_tag" {
-			doc.Tags = append(doc.Tags, wt)
-		} else {
+		if t.ParentID != nil {
+			wt.ParentSlug = slugByID[*t.ParentID]
+		}
+		switch taxSlug {
+		case "category":
 			doc.Categories = append(doc.Categories, wt)
+		case "post_tag":
+			doc.Tags = append(doc.Tags, wt)
+		default:
+			doc.Terms = append(doc.Terms, wt)
 		}
 	}
 
@@ -324,14 +388,15 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 			authorLogin = u.Username
 		}
 		item := wxr.Item{
-			Title:       p.Title,
-			Slug:        p.Slug,
-			PostType:    p.PostType,
-			Status:      string(p.Status),
-			AuthorLogin: authorLogin,
-			Content:     p.ContentHTML,
-			Excerpt:     p.Excerpt,
-			Meta:        map[string]string{},
+			Title:         p.Title,
+			Slug:          p.Slug,
+			PostType:      p.PostType,
+			Status:        string(p.Status),
+			AuthorLogin:   authorLogin,
+			Content:       p.ContentHTML,
+			Excerpt:       p.Excerpt,
+			CommentStatus: p.CommentStatus,
+			Meta:          map[string]string{},
 		}
 		if p.PublishedAt != nil {
 			item.PublishedAt = *p.PublishedAt
@@ -350,14 +415,14 @@ func ExportWXRDocument(ctx context.Context, site models.Site, baseURL string) (*
 			})
 		}
 		for k, v := range p.Meta.V {
-			item.Meta[k] = fmt.Sprint(v)
+			item.Meta[k] = exportedMeta(v)
 		}
 		for _, cm := range p.Comments {
 			approved := "0"
 			if cm.Status == models.CommentStatusApproved {
 				approved = "1"
-			} else if cm.Status == models.CommentStatusSpam {
-				approved = "spam"
+			} else if cm.Status == models.CommentStatusSpam || cm.Status == models.CommentStatusTrash {
+				approved = string(cm.Status)
 			}
 			parentID := "0"
 			if cm.ParentID != nil {
@@ -414,6 +479,58 @@ func ensureTaxonomy(ctx context.Context, siteID int64, slug, label, rewriteSlug 
 		return models.Taxonomy{}, err
 	}
 	return tax, nil
+}
+
+// internalPostTypes lists the WordPress post types that hold no content that GoPress can
+// show, such as menu entries and theme settings, and uploads, whose files are not in the
+// export.
+var internalPostTypes = []string{
+	"attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset",
+	"oembed_cache", "user_request", "wp_template", "wp_template_part", "wp_global_styles",
+	"wp_navigation", "wp_font_family", "wp_font_face",
+}
+
+// internalTaxonomies lists the WordPress taxonomies that group those post types.
+var internalTaxonomies = []string{
+	"nav_menu", "link_category", "post_format", "wp_theme", "wp_template_part_area", "wp_pattern_category",
+}
+
+// importedStatus returns the status of an imported item. A post with a password becomes
+// private, because GoPress has no passwords for posts and the post must not become public.
+func importedStatus(item wxr.Item) models.PostStatus {
+	status := normalizeWPStatus(item.Status)
+	if item.HasPassword && (status == models.PostStatusPublish || status == models.PostStatusFuture) {
+		return models.PostStatusPrivate
+	}
+	return status
+}
+
+// importedSlugHistory returns the former slugs of an item from a WordPress or a GoPress export.
+func importedSlugHistory(meta map[string]string) []string {
+	var history []string
+	_ = json.Unmarshal([]byte(meta["_old_slugs"]), &history)
+	if old := meta["_wp_old_slug"]; old != "" {
+		history = append(history, old)
+	}
+	return history
+}
+
+// exportedMeta returns a metadata value as text. WXR has no types, so lists and objects
+// become JSON.
+func exportedMeta(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// termSlug returns the slug of a term in the size that the database can store.
+func termSlug(name string) string {
+	return permalinks.TruncateSlug(permalinks.Slugify(name), permalinks.MaxPostSlugLength)
 }
 
 func normalizeWPStatus(s string) models.PostStatus {

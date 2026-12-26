@@ -2,6 +2,9 @@ package seeders
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
+	"os"
 	"time"
 
 	laravel "go.laravel.com"
@@ -48,14 +51,15 @@ func database(ctx context.Context) error {
 		Settings: db.JSON[models.SiteSettings]{V: models.SiteSettings{
 			HomepageMode:   "posts",
 			SEOTitleSuffix: "GoPress",
-			RobotsTxt:      "User-agent: *\nAllow: /\nDisallow: /admin/\nSitemap: /sitemap.xml\n",
 		}},
 	}
 	if err := model.Create(ctx, &site); err != nil {
 		return err
 	}
 
-	pwHash, err := hash.Make(ctx, "password")
+	// A fixed password would let anybody sign in to a new site as its Super Admin.
+	password := rand.Text()
+	pwHash, err := hash.Make(ctx, password)
 	if err != nil {
 		return err
 	}
@@ -318,5 +322,6 @@ func database(ctx context.Context) error {
 		}
 	}
 
+	fmt.Fprintf(os.Stdout, "Super Admin: %s, password: %s\nStore the password now. GoPress does not show it again.\n", admin.Email, password)
 	return nil
 }

@@ -26,10 +26,11 @@ func TestAdminAuthenticationAndDeferredDashboardProps(t *testing.T) {
 	// Unauthenticated visitor is redirected to /login.
 	client.Get("/admin").AssertRedirect("/login")
 
-	// Sign in via POST /login using seeded super admin credentials.
+	// The seeded password is random, so set a known one and sign in with it.
+	client.Command("user:password admin --password=correct-horse").AssertSuccessful()
 	client.Post("/login", url.Values{
 		"email":    {"admin@gopress.local"},
-		"password": {"password"},
+		"password": {"correct-horse"},
 	}).AssertRedirect("/admin")
 
 	// Dashboard renders immediately with deferred stats & recent lists.

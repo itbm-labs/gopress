@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"go.laravel.com/auth"
-	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
@@ -23,21 +22,28 @@ import (
 	"github.com/itbm-labs/gopress/models"
 )
 
+// UsersIndex shows people their Application Passwords, and shows the accounts too to
+// people who can manage them.
 func UsersIndex(r *web.Request) *web.Response {
-	if err := auth.Authorize(r, models.ManageUsers()); err != nil {
-		return web.Fail(err)
-	}
-	users, err := model.Query[models.User]().OrderBy("id").Get(r)
-	if err != nil {
+	if err := auth.Authorize(r, models.AccessAdmin()); err != nil {
 		return web.Fail(err)
 	}
 	current := models.CurrentUser(r)
+	canManage := current.Can(models.CapEditUsers)
+	users := []models.User{}
+	if canManage {
+		var err error
+		if users, err = model.Query[models.User]().OrderBy("id").Get(r); err != nil {
+			return web.Fail(err)
+		}
+	}
 	tokens, _ := model.Query[models.ApplicationPassword]().
 		WhereEq("user_id", current.ID).
 		OrderByDesc("created_at").
 		Get(r)
 
 	return inertia.Render("Admin/Users/Index", inertia.Props{
+		"canManageUsers":       canManage,
 		"users":                users,
 		"roles":                models.AllRoles,
 		"applicationPasswords": tokens,
@@ -74,25 +80,14 @@ func UsersStore(r *web.Request) *web.Response {
 	if form.Role == models.RoleSuperAdmin && !actor.IsSuperAdmin() {
 		return web.Invalid("role", "Only a Super Admin can grant the super_admin role.")
 	}
-	username, err := actions.ClaimUsername(r, form.Username)
+	user, err := actions.CreateUser(r, actions.UserInput{
+		Name:     form.Name,
+		Username: form.Username,
+		Email:    form.Email,
+		Password: form.Password,
+		Role:     form.Role,
+	})
 	if err != nil {
-		return web.Fail(err)
-	}
-
-	pwHash, err := hash.Make(r, form.Password)
-	if err != nil {
-		return web.Fail(err)
-	}
-	user := models.User{
-		Name:         form.Name,
-		Username:     username,
-		Email:        form.Email,
-		Password:     pwHash,
-		Role:         form.Role,
-		Locale:       "en",
-		Capabilities: db.JSON[[]string]{V: []string{}},
-	}
-	if err := model.Create(r, &user); err != nil {
 		return web.Fail(err)
 	}
 
@@ -101,7 +96,7 @@ func UsersStore(r *web.Request) *web.Response {
 		SiteName: site.Name,
 		Name:     user.Name,
 		Role:     string(user.Role),
-		LoginURL: config.From(r).App.URL + "/login",
+		LoginURL: strings.TrimRight(r.Root(), "/") + "/login",
 	})
 
 	inertia.Flash(r, "toast", "User created: "+user.Name)
@@ -159,10 +154,10 @@ func UsersDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.DeleteUser(&target)); err != nil {
 		return web.Fail(err)
 	}
-	if err := model.Delete(r, &target); err != nil {
+	if err := actions.DeleteUser(r, &target, models.CurrentUser(r)); err != nil {
 		return web.Fail(err)
 	}
-	inertia.Flash(r, "toast", "User removed.")
+	inertia.Flash(r, "toast", "User removed. Their content now belongs to you.")
 	return web.Redirect("/admin/users")
 }
 

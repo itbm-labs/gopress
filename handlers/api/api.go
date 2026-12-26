@@ -25,6 +25,7 @@ import (
 	"github.com/itbm-labs/gopress/internal/media"
 	"github.com/itbm-labs/gopress/internal/multisite"
 	"github.com/itbm-labs/gopress/internal/options"
+	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
 	"github.com/itbm-labs/gopress/workflows"
@@ -263,7 +264,7 @@ func PostsUpdate(r *web.Request) *web.Response {
 		post.Title = v
 	}
 	if v, ok := form.Slug.Get(); ok && v != "" {
-		unique, err := actions.EnsureUniqueSlug(r, site.ID, post.PostType, v, post.ID)
+		unique, err := permalinks.UniquePostSlug(r, site.ID, post.PostType, v, post.ID)
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -325,7 +326,7 @@ func TypesIndex(r *web.Request) *web.Response {
 		{"slug": "page", "label": "Pages", "public": true, "has_archive": false},
 		{"slug": "attachment", "label": "Media", "public": true, "has_archive": false},
 	}
-	for _, pt := range services.From(r).Dispatcher.PostTypes() {
+	for _, pt := range services.From(r).Dispatcher.PostTypes(multisite.Current(r).ID) {
 		types = append(types, map[string]any{
 			"slug":         pt.Slug,
 			"label":        pt.Label,
@@ -431,7 +432,7 @@ func MediaIndex(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return web.JSON(rows)
+	return web.JSON(rows.Map(viewPost))
 }
 
 func MediaStore(r *web.Request) *web.Response {
@@ -462,7 +463,7 @@ func MediaDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.DeleteMedia(&att)); err != nil {
 		return web.Fail(err)
 	}
-	if err := media.Delete(r, &att); err != nil {
+	if err := actions.DeleteAttachment(r, &att); err != nil {
 		return web.Fail(err)
 	}
 	return web.NoContent()
@@ -500,7 +501,7 @@ func (f *StoreCommentInput) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.PostID, rule.Required),
 		rule.Field(&f.AuthorName, rule.Required, rule.Max(120)),
-		rule.Field(&f.AuthorEmail, rule.Required, rule.Email),
+		rule.Field(&f.AuthorEmail, rule.Required, rule.Email, rule.Max(191)),
 		rule.Field(&f.Content, rule.Required, rule.Min(2), rule.Max(5000)),
 	)
 }
@@ -660,11 +661,16 @@ func SettingsUpdate(r *web.Request) *web.Response {
 	}
 	if err := r.ValidateInto(&body,
 		rule.Field(&body.Name, rule.Required, rule.Max(191)),
+		rule.Field(&body.Tagline, rule.Max(255)),
 		rule.Field(&body.PostsPerPage, rule.Between(1, 100)),
 	); err != nil {
 		return web.Fail(err)
 	}
-	site := multisite.Current(r)
+	// The current site can come from a cache, and SaveSiteSettings writes every column.
+	site, err := model.Find[models.Site](r, multisite.Current(r).ID)
+	if err != nil {
+		return web.Fail(err)
+	}
 	if v, ok := body.Name.Get(); ok {
 		site.Name = v
 	}
@@ -677,11 +683,9 @@ func SettingsUpdate(r *web.Request) *web.Response {
 	if v, ok := body.PostsPerPage.Get(); ok {
 		site.PostsPerPage = v
 	}
-	if err := model.Save(r, &site); err != nil {
+	if err := actions.SaveSiteSettings(r, &site); err != nil {
 		return web.Fail(err)
 	}
-	_ = multisite.InvalidateSitesCache(r)
-	_ = options.PurgePageCache(r, site.ID)
 	return web.JSON(site)
 }
 

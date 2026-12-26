@@ -177,9 +177,8 @@ func (e *Engine) loadTheme(slug string, descendants ...string) (ThemeJSON, error
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return ThemeJSON{}, fmt.Errorf("parse theme.json for %q: %w", slug, err)
 	}
-	if meta.Slug == "" {
-		meta.Slug = slug
-	}
+	// The directory name is the slug: templates and assets are read from that directory.
+	meta.Slug = slug
 
 	// Merge parent theme tokens so child themes inherit palette, typography, menus, and stylesheets.
 	lineage := append(descendants, slug)
@@ -368,11 +367,18 @@ func (e *Engine) layersForTheme(theme ThemeJSON) []templateLayer {
 			diskDir: filepath.Join(e.themesDir, theme.Slug),
 		})
 	}
-	if theme.Parent != "" && theme.Parent != theme.Slug {
+	lineage := []string{theme.Slug}
+	for parent := cleanSlug(theme.Parent); parent != "" && !slices.Contains(lineage, parent); {
+		lineage = append(lineage, parent)
 		layers = append(layers, templateLayer{
-			name:    theme.Parent,
-			diskDir: filepath.Join(e.themesDir, theme.Parent),
+			name:    parent,
+			diskDir: filepath.Join(e.themesDir, parent),
 		})
+		meta, err := e.LoadTheme(parent)
+		if err != nil {
+			break
+		}
+		parent = cleanSlug(meta.Parent)
 	}
 	layers = append(layers, templateLayer{
 		name:    "core",

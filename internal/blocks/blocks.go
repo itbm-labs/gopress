@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -86,7 +87,10 @@ func Render(nodes []models.BlockNode, opts RenderOptions) RenderResult {
 	out := buf.String()
 	if !opts.AllowUnsafeHTML {
 		// The sanitizer removes comments, so swap hydration markers for sentinel tokens around it.
-		token := func(i int) string { return fmt.Sprintf("GOPRESSDYNBLOCKTOKEN%dX", i) }
+		// The tokens are random, because an author who could write one in an attribute could
+		// place a plugin's HTML there and break out of the attribute.
+		nonce := rand.Text()
+		token := func(i int) string { return fmt.Sprintf("GOPRESS%sBLOCK%dX", nonce, i) }
 		for i, ref := range dynamic {
 			out = strings.ReplaceAll(out, PlaceholderComment(ref.InstanceID, ref.BlockType), token(i))
 		}
@@ -172,6 +176,40 @@ func SanitizeRawBlocks(nodes []models.BlockNode) []models.BlockNode {
 		node.InnerBlocks = SanitizeRawBlocks(node.InnerBlocks)
 	}
 	return out
+}
+
+// EnsureInstanceIDs returns a copy of nodes in which each block has an ID that no other
+// block in the tree has. The output of a plugin block is matched to its position by this
+// ID, so two blocks with the same ID would show the same output.
+func EnsureInstanceIDs(nodes []models.BlockNode) []models.BlockNode {
+	used := map[string]bool{}
+	var collect func(nodes []models.BlockNode)
+	collect = func(nodes []models.BlockNode) {
+		for _, node := range nodes {
+			used[node.InstanceID] = true
+			collect(node.InnerBlocks)
+		}
+	}
+	collect(nodes)
+
+	next := 0
+	seen := map[string]bool{"": true}
+	var assign func(nodes []models.BlockNode) []models.BlockNode
+	assign = func(nodes []models.BlockNode) []models.BlockNode {
+		out := slices.Clone(nodes)
+		for i := range out {
+			for seen[out[i].InstanceID] {
+				next++
+				if id := fmt.Sprintf("block-%d", next); !used[id] {
+					out[i].InstanceID = id
+				}
+			}
+			seen[out[i].InstanceID] = true
+			out[i].InnerBlocks = assign(out[i].InnerBlocks)
+		}
+		return out
+	}
+	return assign(nodes)
 }
 
 func isCoreBlock(blockType string) bool {
@@ -407,7 +445,12 @@ func renderNode(buf *bytes.Buffer, dynamic *[]DynamicBlockRef, node models.Block
 
 	case "core/shortcode":
 		raw := attrString(node.Attributes, "content")
-		buf.WriteString(ApplyShortcodes(raw, opts.ShortcodeCtx))
+		out := ApplyShortcodes(raw, opts.ShortcodeCtx)
+		if !opts.AllowUnsafeHTML {
+			// Render sanitizes the page too, but not the inner HTML that plugin blocks receive.
+			out = SanitizePostHTML(out)
+		}
+		buf.WriteString(out)
 
 	default:
 		for j, child := range node.InnerBlocks {

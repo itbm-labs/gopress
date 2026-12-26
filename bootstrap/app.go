@@ -61,6 +61,7 @@ func Options() laravel.Options {
 		Workflows:  workflows.All,
 		Searchable: []any{models.Post{}},
 
+		Ticks:    ticks(),
 		Services: laravel.BuildServices(services.New),
 	}
 }

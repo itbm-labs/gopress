@@ -17,6 +17,7 @@ import (
 	"github.com/itbm-labs/gopress/events"
 	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/multisite"
+	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
 	"github.com/itbm-labs/gopress/workflows"
@@ -48,6 +49,11 @@ func PostsIndex(r *web.Request) *web.Response {
 		q = q.WhereEq("status", filters.Status)
 	} else {
 		q = q.WhereNe("status", models.PostStatusTrash)
+	}
+	// People see only their own entries unless they can edit the entries of others.
+	user := models.CurrentUser(r)
+	if !user.Can(models.CapEditOthersPosts) {
+		q = q.WhereEq("author_id", user.ID)
 	}
 	if filters.Search != "" {
 		q = q.WhereLike("title", "%"+filters.Search+"%", false)
@@ -236,7 +242,7 @@ func PostsUpdate(r *web.Request) *web.Response {
 
 	user := models.CurrentUser(r)
 	before := post
-	slug, err := actions.EnsureUniqueSlug(r, site.ID, post.PostType, cmp.Or(form.Slug, form.Title), post.ID)
+	slug, err := permalinks.UniquePostSlug(r, site.ID, post.PostType, cmp.Or(form.Slug, form.Title), post.ID)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -420,6 +426,10 @@ func PostsReviewDecision(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if post.Status != models.PostStatusPending {
+		return web.Invalid("approved", "This post is not waiting for a review.")
+	}
+
 	resumed, err := workflow.Resume(r, workflows.ApprovalToken(post.ID), workflows.ApprovalDecision{
 		Approved:   form.Approved,
 		ReviewerID: models.CurrentUser(r).ID,
@@ -451,7 +461,7 @@ func registeredPostTypes(ctx context.Context) []map[string]any {
 		{"slug": "page", "label": "Pages"},
 		{"slug": "wp_block", "label": "Synced Patterns"},
 	}
-	for _, pt := range services.From(ctx).Dispatcher.PostTypes() {
+	for _, pt := range services.From(ctx).Dispatcher.PostTypes(multisite.Current(ctx).ID) {
 		list = append(list, map[string]any{
 			"slug":  pt.Slug,
 			"label": pt.Label,
@@ -462,7 +472,7 @@ func registeredPostTypes(ctx context.Context) []map[string]any {
 
 func editorBlockCatalog(ctx context.Context) []blocks.BlockDefinition {
 	catalog := blocks.CoreCatalog()
-	for blkType, pluginID := range services.From(ctx).Dispatcher.RegisteredBlocks() {
+	for blkType, pluginID := range services.From(ctx).Dispatcher.RegisteredBlocks(multisite.Current(ctx).ID) {
 		catalog = append(catalog, blocks.BlockDefinition{
 			Type:        blkType,
 			Title:       blkType,

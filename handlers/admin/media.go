@@ -1,9 +1,14 @@
 package admin
 
 import (
+	"maps"
+
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"github.com/itbm-labs/gopress/actions"
@@ -59,6 +64,13 @@ type UpdateMediaForm struct {
 	Excerpt string `json:"excerpt"`
 }
 
+func (f *UpdateMediaForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Max(255)),
+		rule.Field(&f.AltText, rule.Max(255)),
+	)
+}
+
 func MediaUpdate(r *web.Request) *web.Response {
 	site := multisite.Current(r)
 	id, err := r.PathInt("media")
@@ -72,17 +84,19 @@ func MediaUpdate(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.UpdateMedia(&att)); err != nil {
 		return web.Fail(err)
 	}
-	form, err := r.Bind[UpdateMediaForm]()
+	form, err := r.Validate[UpdateMediaForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 
+	meta := map[string]any{}
+	maps.Copy(meta, att.Meta.V)
+	meta["alt_text"] = form.AltText
+	values := db.Values{"excerpt": form.Excerpt, "meta": db.JSON[map[string]any]{V: meta}}
 	if form.Title != "" {
-		att.Title = form.Title
+		values["title"] = form.Title
 	}
-	att.Excerpt = form.Excerpt
-	actions.MergePostMeta(&att, map[string]any{"alt_text": form.AltText})
-	if err := model.Save(r, &att); err != nil {
+	if err := model.Update(r, &att, values); err != nil {
 		return web.Fail(err)
 	}
 
@@ -103,7 +117,7 @@ func MediaDestroy(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.DeleteMedia(&att)); err != nil {
 		return web.Fail(err)
 	}
-	if err := media.Delete(r, &att); err != nil {
+	if err := actions.DeleteAttachment(r, &att); err != nil {
 		return web.Fail(err)
 	}
 

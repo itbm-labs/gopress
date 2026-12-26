@@ -3,7 +3,6 @@ package actions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
 	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/options"
-	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
 )
@@ -104,30 +102,6 @@ func HydratePostHTML(ctx context.Context, site models.Site, post models.Post, us
 // PostLockTTL is how long an edit lock protects a post after its owner last renewed it.
 const PostLockTTL = 15 * time.Minute
 
-// EnsureUniqueSlug computes a non-colliding slug within (site_id, post_type).
-func EnsureUniqueSlug(ctx context.Context, siteID int64, postType, desired string, ignoreID int64) (string, error) {
-	base := permalinks.Slugify(desired)
-	candidate := base
-	for i := 2; i < 500; i++ {
-		q := model.Query[models.Post]().
-			WhereEq("site_id", siteID).
-			WhereEq("post_type", postType).
-			WhereEq("slug", candidate)
-		if ignoreID > 0 {
-			q = q.WhereNe("id", ignoreID)
-		}
-		exists, err := q.Exists(ctx)
-		if err != nil {
-			return "", err
-		}
-		if !exists {
-			return candidate, nil
-		}
-		candidate = fmt.Sprintf("%s-%d", base, i)
-	}
-	return fmt.Sprintf("%s-%d", base, date.Now(ctx).UnixNano()), nil
-}
-
 // RecordSlugHistory stores previous slugs in post.Meta["_old_slugs"] for 301 canonical redirects.
 func RecordSlugHistory(post *models.Post, oldSlug string) {
 	if oldSlug == "" || oldSlug == post.Slug {
@@ -194,21 +168,25 @@ func CreateRevision(ctx context.Context, post *models.Post, authorID int64, isAu
 
 // PublishPostByID flips a post to published status, flushes page cache, and dispatches PostPublished.
 func PublishPostByID(ctx context.Context, siteID, postID int64) error {
-	post, err := model.Query[models.Post]().
-		WhereEq("site_id", siteID).
-		Find(ctx, postID)
+	post, err := model.Query[models.Post]().WhereEq("site_id", siteID).Find(ctx, postID)
 	if err != nil {
 		return err
 	}
 
 	now := date.Now(ctx)
-	post.Status = models.PostStatusPublish
+	values := db.Values{"status": models.PostStatusPublish, "trashed_at": nil}
 	if post.PublishedAt == nil || post.PublishedAt.After(now) {
-		post.PublishedAt = &now
+		values["published_at"] = now
 	}
-	if err := model.Save(ctx, &post); err != nil {
+	// Two workers can reach the same post. Only the one that changes it announces it.
+	changed, err := model.Query[models.Post]().
+		WhereEq("id", post.ID).
+		WhereNe("status", models.PostStatusPublish).
+		Update(ctx, values)
+	if err != nil || changed == 0 {
 		return err
 	}
+	refreshPostTermCounts(ctx, post.ID)
 	_ = options.PurgePageCache(ctx, siteID)
 
 	return event.Dispatch(ctx, events.PostPublished{
@@ -270,10 +248,33 @@ func SyncPostTerms(ctx context.Context, post *models.Post, termIDs []int64) erro
 	if err != nil {
 		return err
 	}
-	for _, tid := range slices.Concat(changes.Attached, changes.Detached) {
-		count, err := db.Table("term_relationships").WhereEq("term_id", tid).Count(ctx)
-		if err == nil {
-			_, _ = db.Table("terms").WhereEq("id", tid).Update(ctx, db.Values{"count": count})
+	return refreshTermCounts(ctx, slices.Concat(changes.Attached, changes.Detached))
+}
+
+// refreshPostTermCounts recounts the terms of a post whose status changed.
+func refreshPostTermCounts(ctx context.Context, postID int64) {
+	if termIDs, err := postTermIDs(ctx, postID); err == nil {
+		_ = refreshTermCounts(ctx, termIDs)
+	}
+}
+
+func postTermIDs(ctx context.Context, postID int64) ([]int64, error) {
+	return db.Table("term_relationships").WhereEq("post_id", postID).Pluck[int64](ctx, "term_id")
+}
+
+// refreshTermCounts stores how many published posts each term has.
+func refreshTermCounts(ctx context.Context, termIDs []int64) error {
+	for _, termID := range termIDs {
+		count, err := db.Table("term_relationships").
+			Join("posts", "posts.id", "=", "term_relationships.post_id").
+			WhereEq("term_relationships.term_id", termID).
+			WhereEq("posts.status", models.PostStatusPublish).
+			Count(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := db.Table("terms").WhereEq("id", termID).Update(ctx, db.Values{"count": count}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -294,21 +295,15 @@ func RefreshPostCommentCount(ctx context.Context, postID int64) error {
 
 // FindPostByOldSlug finds a published post whose _old_slugs meta contains slug for 301 canonical redirects.
 func FindPostByOldSlug(ctx context.Context, siteID int64, slug string) (models.Post, bool, error) {
-	posts, err := model.Query[models.Post]().
+	post, err := model.Query[models.Post]().
 		WhereEq("site_id", siteID).
 		WhereEq("status", models.PostStatusPublish).
+		WhereJSONContains("meta->_old_slugs", strings.ToLower(slug)).
 		OrderByDesc("id").
-		Limit(200).
-		Get(ctx)
-	if err != nil {
-		return models.Post{}, false, err
+		First(ctx)
+	var notFound *db.NotFoundError
+	if errors.As(err, &notFound) {
+		return models.Post{}, false, nil
 	}
-	for _, p := range posts {
-		for _, old := range p.OldSlugs() {
-			if strings.EqualFold(old, slug) {
-				return p, true, nil
-			}
-		}
-	}
-	return models.Post{}, false, nil
+	return post, err == nil, err
 }

@@ -3,17 +3,22 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"maps"
 	"path"
 	"strings"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/storage"
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"github.com/itbm-labs/gopress/models"
 )
@@ -25,6 +30,10 @@ import (
 type ProcessMediaAttachment struct {
 	Attachment models.Post `queue:"model"`
 }
+
+// maxImagePixels limits the size of the images that the job decodes. A decoded pixel
+// takes at least 4 bytes, and a small file can claim to have billions of them.
+const maxImagePixels = 60_000_000
 
 func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 	att := j.Attachment
@@ -46,22 +55,19 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 		return fmt.Errorf("read uploaded media %s: %w", origPath, err)
 	}
 
-	img, format, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
+	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxImagePixels/config.Height {
 		// Formats without a decoder, such as AVIF, keep only their original file.
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
 		return nil
 	}
 
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
-	dominant := sampleDominantHex(img)
-
-	if att.Meta.V == nil {
-		att.Meta.V = map[string]any{}
-	}
-	att.Meta.V["width"] = width
-	att.Meta.V["height"] = height
-	att.Meta.V["dominant_color"] = dominant
+	opaque := isOpaque(img)
 
 	dir := path.Dir(origPath)
 	ext := path.Ext(origPath)
@@ -85,8 +91,9 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 		var dstW, dstH int
 		src := bounds
 		if t.crop {
-			dstW, dstH = t.maxW, t.maxW
 			src = centerSquare(bounds)
+			dstW = min(t.maxW, src.Dx())
+			dstH = dstW
 		} else {
 			dstW = t.maxW
 			dstH = max(int(float64(height)*float64(t.maxW)/float64(width)), 1)
@@ -97,7 +104,8 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 
 		var outBuf bytes.Buffer
 		outExt := ".jpg"
-		if format == "png" {
+		if !opaque {
+			// JPEG has no transparency, so it would turn transparent areas black.
 			outExt = ".png"
 			if err := png.Encode(&outBuf, dst); err != nil {
 				continue
@@ -121,9 +129,32 @@ func (j ProcessMediaAttachment) Handle(ctx context.Context) error {
 		}
 	}
 
-	att.Meta.V["sizes"] = sizes
-	att.Meta.V["processed"] = true
-	return model.Save(ctx, &att)
+	// People can edit the details of the attachment while the job runs, so read them again.
+	latest, err := model.Find[models.Post](ctx, att.ID)
+	if notFound := new(db.NotFoundError); errors.As(err, &notFound) {
+		for _, size := range sizes {
+			_ = disk.Delete(ctx, size.(map[string]any)["path"].(string))
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	meta := map[string]any{}
+	maps.Copy(meta, latest.Meta.V)
+	maps.Copy(meta, map[string]any{
+		"width":          width,
+		"height":         height,
+		"dominant_color": sampleDominantHex(img),
+		"sizes":          sizes,
+		"processed":      true,
+	})
+	return model.Update(ctx, &latest, db.Values{"meta": db.JSON[map[string]any]{V: meta}})
+}
+
+func isOpaque(img image.Image) bool {
+	checker, ok := img.(interface{ Opaque() bool })
+	return ok && checker.Opaque()
 }
 
 // centerSquare returns the largest square in the middle of r.

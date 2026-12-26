@@ -2,7 +2,7 @@ package admin
 
 import (
 	"bytes"
-	"strings"
+	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
 	"go.laravel.com/storage"
+	"go.laravel.com/urls"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -17,12 +18,17 @@ import (
 
 	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/internal/multisite"
-	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/wxr"
 	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/workflows"
 )
+
+// privacyRequestView is a privacy request with a link to its archive, if it has one.
+type privacyRequestView struct {
+	models.PrivacyRequest
+	DownloadURL string `json:"download_url,omitempty"`
+}
 
 func SettingsShow(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.ManageSiteOptions()); err != nil {
@@ -33,11 +39,20 @@ func SettingsShow(r *web.Request) *web.Response {
 	webhooks, _ := model.Query[models.Webhook]().WhereEq("site_id", site.ID).OrderByDesc("id").Get(r)
 	privacyReqs, _ := model.Query[models.PrivacyRequest]().WhereEq("site_id", site.ID).OrderByDesc("id").Limit(20).Get(r)
 
+	privacyViews := make([]privacyRequestView, 0, len(privacyReqs))
+	for _, req := range privacyReqs {
+		view := privacyRequestView{PrivacyRequest: req}
+		if req.ArtifactPath != nil {
+			view.DownloadURL, _ = urls.TemporarySignedRoute(r, "privacy.export", time.Hour, "request", req.ID)
+		}
+		privacyViews = append(privacyViews, view)
+	}
+
 	return inertia.Render("Admin/Settings/Index", inertia.Props{
 		"site":            site,
 		"pages":           pages,
 		"webhooks":        webhooks,
-		"privacyRequests": privacyReqs,
+		"privacyRequests": privacyViews,
 	})
 }
 
@@ -61,7 +76,13 @@ type UpdateSettingsForm struct {
 func (f *UpdateSettingsForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(191)),
+		rule.Field(&f.Tagline, rule.Max(255)),
+		rule.Field(&f.Locale, rule.Max(16)),
+		rule.Field(&f.Timezone, rule.Max(64)),
 		rule.Field(&f.PostsPerPage, rule.Between(1, 100)),
+		rule.Field(&f.RobotsTxt, rule.Max(20000)),
+		rule.Field(&f.SEOTitleSuffix, rule.Max(191)),
+		rule.Field(&f.DefaultOGImage, rule.Max(2048)),
 	)
 }
 
@@ -74,7 +95,11 @@ func SettingsUpdate(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	site := multisite.Current(r)
+	// The current site can come from a cache, and SaveSiteSettings writes every column.
+	site, err := model.Find[models.Site](r, multisite.Current(r).ID)
+	if err != nil {
+		return web.Fail(err)
+	}
 	site.Name = form.Name
 	site.Tagline = form.Tagline
 	if form.Locale != "" {
@@ -98,13 +123,9 @@ func SettingsUpdate(r *web.Request) *web.Response {
 	site.Settings.V.SEOTitleSuffix = form.SEOTitleSuffix
 	site.Settings.V.DefaultOGImage = form.DefaultOGImage
 
-	if err := model.Save(r, &site); err != nil {
+	if err := actions.SaveSiteSettings(r, &site); err != nil {
 		return web.Fail(err)
 	}
-	_ = options.Set(r, site.ID, "blogname", site.Name, true)
-	_ = options.Set(r, site.ID, "blogdescription", site.Tagline, true)
-	_ = multisite.InvalidateSitesCache(r)
-	_ = options.PurgePageCache(r, site.ID)
 
 	inertia.Flash(r, "toast", "Settings saved.")
 	return web.Redirect("/admin/settings")
@@ -121,6 +142,7 @@ func (f *StoreWebhookForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
 		rule.Field(&f.URL, rule.Required, rule.URL, rule.Max(512)),
+		rule.Field(&f.Secret, rule.Max(191)),
 	)
 }
 
@@ -267,13 +289,15 @@ func PrivacyRequestStore(r *web.Request) *web.Response {
 		SiteID:    site.ID,
 		RequestID: reqRecord.ID,
 	})
-	if err == nil {
-		s := string(runID)
-		reqRecord.WorkflowRunID = &s
-		_ = model.Save(r, &reqRecord)
+	if err != nil {
+		return web.Fail(err)
+	}
+	// The workflow may already have changed the status, so update only this column.
+	if err := model.Update(r, &reqRecord, db.Values{"workflow_run_id": string(runID)}); err != nil {
+		return web.Fail(err)
 	}
 
-	inertia.Flash(r, "toast", "GDPR "+form.RequestType+" workflow started.")
+	inertia.Flash(r, "toast", "Privacy request ("+form.RequestType+") started.")
 	return web.Redirect("/admin/settings")
 }
 
@@ -315,10 +339,6 @@ func NetworkSitesStore(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	sitePath := strings.TrimSpace(form.Path)
-	if sitePath == "" {
-		sitePath = "/"
-	}
 	themeSlug := form.ActiveTheme
 	if themeSlug == "" {
 		themeSlug = "starter-folio"
@@ -330,7 +350,7 @@ func NetworkSitesStore(r *web.Request) *web.Response {
 
 	site := models.Site{
 		Domain:             form.Domain,
-		Path:               sitePath,
+		Path:               form.Path,
 		Name:               form.Name,
 		Tagline:            form.Tagline,
 		Locale:             "en",
@@ -351,8 +371,14 @@ func NetworkSitesStore(r *web.Request) *web.Response {
 }
 
 type UpdateSiteStatusForm struct {
-	IsArchived     bool  `json:"is_archived"`
-	StorageQuotaMB int64 `json:"storage_quota_mb"`
+	IsArchived     validation.Sometimes[bool]  `json:"is_archived"`
+	StorageQuotaMB validation.Sometimes[int64] `json:"storage_quota_mb"`
+}
+
+func (f *UpdateSiteStatusForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.StorageQuotaMB, rule.Min(1)),
+	)
 }
 
 func NetworkSitesUpdate(r *web.Request) *web.Response {
@@ -367,16 +393,24 @@ func NetworkSitesUpdate(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	form, err := r.Bind[UpdateSiteStatusForm]()
+	form, err := r.Validate[UpdateSiteStatusForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	site.IsArchived = form.IsArchived
-	if form.StorageQuotaMB > 0 {
-		site.StorageQuotaMB = form.StorageQuotaMB
+	values := db.Values{}
+	if archived, ok := form.IsArchived.Get(); ok {
+		if archived && site.IsPrimary {
+			return web.Invalid("is_archived", "The primary site cannot be archived.")
+		}
+		values["is_archived"] = archived
 	}
-	if err := model.Save(r, &site); err != nil {
-		return web.Fail(err)
+	if quota, ok := form.StorageQuotaMB.Get(); ok {
+		values["storage_quota_mb"] = quota
+	}
+	if len(values) > 0 {
+		if err := model.Update(r, &site, values); err != nil {
+			return web.Fail(err)
+		}
 	}
 	_ = multisite.InvalidateSitesCache(r)
 	inertia.Flash(r, "toast", "Site updated.")

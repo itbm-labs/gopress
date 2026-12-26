@@ -81,19 +81,11 @@ func (*SiteCreate) Arguments() []laravel.Argument {
 }
 
 func (cmd *SiteCreate) Run(ctx context.Context, c *console.Console) error {
-	domain := strings.ToLower(strings.TrimSpace(c.Args[0]))
 	name := strings.TrimSpace(c.Args[1])
-	path := cmd.path
-	if path == "" {
-		path = "/"
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
 
 	site := models.Site{
-		Domain:             domain,
-		Path:               path,
+		Domain:             c.Args[0],
+		Path:               cmd.path,
 		Name:               name,
 		Tagline:            cmd.tagline,
 		ActiveTheme:        cmd.theme,

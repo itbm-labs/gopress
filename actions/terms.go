@@ -8,7 +8,6 @@ import (
 	"go.laravel.com/model"
 
 	"github.com/itbm-labs/gopress/internal/options"
-	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
 )
 
@@ -43,7 +42,7 @@ func CreateTerm(ctx context.Context, site models.Site, in TermInput) (models.Ter
 			return models.Term{}, invalid("parent_id", "The selected parent is not part of this taxonomy.")
 		}
 	}
-	slug := permalinks.Slugify(cmp.Or(in.Slug, in.Name))
+	slug := termSlug(cmp.Or(in.Slug, in.Name))
 	taken, err := inTaxonomy().WhereEq("slug", slug).Exists(ctx)
 	if err != nil {
 		return models.Term{}, err

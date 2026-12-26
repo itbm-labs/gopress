@@ -98,6 +98,9 @@ func UpdateUser(target *User, role Role) auth.Ability[User] {
 		if (target.IsSuperAdmin() || role == RoleSuperAdmin) && !user.IsSuperAdmin() {
 			return auth.Deny("Only a Super Admin can change a Super Admin or grant that role.")
 		}
+		if user.ID == target.ID && role != target.Role {
+			return auth.Deny("You cannot change your own role.")
+		}
 		return auth.Allow(user.Can(CapEditUsers))
 	}
 }

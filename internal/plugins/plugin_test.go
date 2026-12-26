@@ -220,6 +220,33 @@ func TestOutOfProcessGRPCPluginEndToEnd(t *testing.T) {
 	if mgr.IsRunning("gopress.hello-banner") {
 		t.Fatal("expected plugin subprocess to stop after Deactivate")
 	}
+
+	// 8. Sync starts what the database lists, only for the sites in the list.
+	if err := mgr.Sync(ctx, map[string][]int64{"gopress.hello-banner": {2}}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if !mgr.IsRunning("gopress.hello-banner") {
+		t.Fatal("Sync did not start an active plugin")
+	}
+	ping := func(siteID string) bool {
+		_, found, _ := disp.HandleHTTP(ctx, "gopress.hello-banner", &pb.PluginHTTPRequest{
+			Context: &pb.RequestContext{SiteId: siteID}, Method: "GET", Path: "/ping",
+		})
+		return found
+	}
+	if ping("1") || !ping("2") {
+		t.Fatalf("plugin answers on site 1 = %v, on site 2 = %v; want only site 2", ping("1"), ping("2"))
+	}
+	missing := map[string][]int64{"gopress.missing": {1}}
+	if err := mgr.Sync(ctx, missing); err == nil {
+		t.Fatal("Sync did not report a plugin that is not installed")
+	}
+	if mgr.IsRunning("gopress.hello-banner") {
+		t.Fatal("Sync did not stop a plugin that is no longer active")
+	}
+	if err := mgr.Sync(ctx, missing); err != nil {
+		t.Fatalf("Sync tried a failed plugin again immediately: %v", err)
+	}
 }
 
 func TestUnregisterRemovesPostTypes(t *testing.T) {
@@ -232,7 +259,7 @@ func TestUnregisterRemovesPostTypes(t *testing.T) {
 		t.Fatalf("rewrite slugs = %q, %q", disp.RewriteSlug("product"), disp.RewriteSlug("brand"))
 	}
 	disp.Unregister("shop")
-	if types, bases := disp.PostTypes(), disp.CPTRewriteBases(); len(types) != 0 || len(bases) != 0 {
+	if types, bases := disp.PostTypes(1), disp.CPTRewriteBases(1); len(types) != 0 || len(bases) != 0 {
 		t.Fatalf("post types outlive their plugin: %v %v", types, bases)
 	}
 }
@@ -262,6 +289,47 @@ func TestManifestIDCannotLeaveThePluginsDirectory(t *testing.T) {
 		mf := plugins.Manifest{ID: id, Name: "Plugin", Version: "1.0.0"}
 		if mf.Validate() == nil {
 			t.Errorf("manifest id %q was accepted", id)
+		}
+	}
+}
+
+func TestPluginsReadOnlyTheirOwnOptions(t *testing.T) {
+	srv := plugins.NewHostServer(context.Background(), newMemoryHostBackend())
+	srv.RegisterPlugin("shop", "secret", map[string]bool{"options:read": true})
+	srv.RegisterPlugin("audit", "other", map[string]bool{"options:read": true, "options:read:core": true})
+	read := func(token, key string) codes.Code {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(plugins.TokenMetadataKey, token))
+		req := &pb.GetOptionRequest{SiteId: "1", Key: key}
+		_, err := srv.UnaryAuthInterceptor(ctx, req, nil, func(ctx context.Context, _ any) (any, error) {
+			return srv.GetOption(ctx, req)
+		})
+		return status.Code(err)
+	}
+	if code := read("secret", "shop:currency"); code != codes.OK {
+		t.Errorf("own option = %v", code)
+	}
+	if code := read("secret", "mailer:api_key"); code != codes.PermissionDenied {
+		t.Errorf("option of another plugin = %v, want PermissionDenied", code)
+	}
+	if code := read("other", "blogname"); code != codes.OK {
+		t.Errorf("option with options:read:core = %v", code)
+	}
+}
+
+func TestDispatcherSkipsSitesWhereThePluginIsOff(t *testing.T) {
+	disp := plugins.NewDispatcher(nil, 0, 0)
+	disp.Register(&plugins.LoadedPlugin{ID: "shop", Client: failingPluginClient{}, Manifest: &plugins.Manifest{
+		ID:        "shop",
+		PostTypes: []plugins.PostTypeDef{{Slug: "product"}},
+		Hooks:     plugins.HooksDef{Blocks: []string{"shop/grid"}},
+	}})
+	disp.SetActiveSites(map[string][]int64{"shop": {2}})
+	for siteID, want := range map[int64]int{1: 0, 2: 1} {
+		if got := len(disp.PostTypes(siteID)); got != want {
+			t.Errorf("site %d has %d post types, want %d", siteID, got, want)
+		}
+		if got := len(disp.RegisteredBlocks(siteID)); got != want {
+			t.Errorf("site %d has %d blocks, want %d", siteID, got, want)
 		}
 	}
 }

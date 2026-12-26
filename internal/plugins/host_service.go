@@ -1,15 +1,19 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"google.golang.org/grpc"
@@ -18,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/itbm-labs/gopress/gen/plugin/v1"
+	"github.com/itbm-labs/gopress/internal/blocks"
 	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/models"
@@ -55,6 +60,8 @@ type HostServer struct {
 	pb.UnimplementedHostServiceServer
 	backend HostBackend
 	appCtx  context.Context
+	// activeOn reports whether a plugin is active on a site. Nil means all sites.
+	activeOn func(pluginID string, siteID int64) bool
 
 	mu         sync.RWMutex
 	principals map[string]*PluginPrincipal // pluginID -> principal
@@ -128,14 +135,29 @@ func (s *HostServer) callContext(rpcCtx context.Context) context.Context {
 	return rpcCtx
 }
 
+// siteFor parses the site ID of a request and makes sure that the plugin is active there.
+func (s *HostServer) siteFor(p *PluginPrincipal, raw string) (int64, error) {
+	siteID, err := parseID(raw)
+	if err != nil {
+		return 0, status.Error(codes.InvalidArgument, "invalid site_id")
+	}
+	if s.activeOn != nil && !s.activeOn(p.PluginID, siteID) {
+		return 0, status.Errorf(codes.PermissionDenied, "plugin is not active on site %d", siteID)
+	}
+	return siteID, nil
+}
+
 func (s *HostServer) GetOption(ctx context.Context, req *pb.GetOptionRequest) (*pb.GetOptionResponse, error) {
 	p, ok := principalFromContext(ctx)
 	if !ok || !p.Permissions["options:read"] {
 		return nil, status.Error(codes.PermissionDenied, "plugin lacks options:read permission")
 	}
-	siteID, err := parseID(req.GetSiteId())
+	if !strings.HasPrefix(req.GetKey(), p.PluginID+":") && !p.Permissions["options:read:core"] {
+		return nil, status.Errorf(codes.PermissionDenied, "option key %q does not belong to the plugin", req.GetKey())
+	}
+	siteID, err := s.siteFor(p, req.GetSiteId())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "invalid site_id")
+		return nil, err
 	}
 	val, found, err := s.backend.GetOption(s.callContext(ctx), siteID, req.GetKey())
 	if err != nil {
@@ -159,9 +181,9 @@ func (s *HostServer) SetOption(ctx context.Context, req *pb.SetOptionRequest) (*
 		return nil, status.Errorf(codes.PermissionDenied, "option key %q must be namespaced with %q", key, prefix)
 	}
 
-	siteID, err := parseID(req.GetSiteId())
+	siteID, err := s.siteFor(p, req.GetSiteId())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "invalid site_id")
+		return nil, err
 	}
 	if err := s.backend.SetOption(s.callContext(ctx), siteID, key, req.GetValueJson()); err != nil {
 		return nil, status.Errorf(codes.Internal, "set option: %v", err)
@@ -174,9 +196,9 @@ func (s *HostServer) QueryPosts(ctx context.Context, req *pb.QueryPostsRequest) 
 	if !ok || !p.Permissions["posts:read"] {
 		return nil, status.Error(codes.PermissionDenied, "plugin lacks posts:read permission")
 	}
-	siteID, err := parseID(req.GetSiteId())
+	siteID, err := s.siteFor(p, req.GetSiteId())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "invalid site_id")
+		return nil, err
 	}
 	limit := int(req.GetLimit())
 	if limit <= 0 || limit > 100 {
@@ -196,13 +218,13 @@ func (s *HostServer) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "missing plugin principal")
 	}
+	siteID, err := s.siteFor(p, req.GetSiteId())
+	if err != nil {
+		return nil, err
+	}
 	postType := req.GetPostType()
 	if req.GetId() != "" {
 		// An update applies to the stored type, whatever type the plugin claims.
-		siteID, err := parseID(req.GetSiteId())
-		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, "invalid site_id")
-		}
 		postID, err := parseID(req.GetId())
 		if err != nil {
 			return nil, status.Error(codes.InvalidArgument, "invalid post id")
@@ -217,6 +239,14 @@ func (s *HostServer) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 	allowed := p.Permissions["posts:write"] || p.Permissions["posts:write:*"] || p.Permissions["posts:write:"+postType]
 	if !allowed {
 		return nil, status.Errorf(codes.PermissionDenied, "plugin lacks posts:write:%s permission", postType)
+	}
+
+	if postType == "attachment" {
+		// The metadata of an attachment tells which files GoPress deletes with it.
+		return nil, status.Error(codes.InvalidArgument, "plugins cannot write attachments")
+	}
+	if postStatus := models.PostStatus(req.GetStatus()); postStatus != "" && !slices.Contains(models.PostStatuses, postStatus) {
+		return nil, status.Errorf(codes.InvalidArgument, "unknown post status %q", postStatus)
 	}
 
 	id, err := s.backend.UpsertPost(s.callContext(ctx), req)
@@ -283,6 +313,10 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 	if err != nil {
 		return "", errors.New("invalid site_id")
 	}
+	site, err := model.Find[models.Site](ctx, siteID)
+	if err != nil {
+		return "", err
+	}
 	var blocksList []models.BlockNode
 	if len(req.GetContentBlocksJson()) > 0 {
 		if err := json.Unmarshal(req.GetContentBlocksJson(), &blocksList); err != nil {
@@ -309,21 +343,26 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 			post.Title = req.GetTitle()
 		}
 		if req.GetSlug() != "" {
-			post.Slug = req.GetSlug()
+			if post.Slug, err = permalinks.UniquePostSlug(ctx, siteID, post.PostType, req.GetSlug(), post.ID); err != nil {
+				return "", err
+			}
 		}
 		if req.GetStatus() != "" {
-			post.Status = models.PostStatus(req.GetStatus())
+			setPluginPostStatus(ctx, &post, models.PostStatus(req.GetStatus()))
 		}
 		if len(blocksList) > 0 {
-			post.ContentBlocks = db.JSON[[]models.BlockNode]{V: blocksList}
+			setPluginPostBlocks(ctx, site, &post, blocksList)
 		}
 		if len(metaMap) > 0 {
-			post.Meta = db.JSON[map[string]any]{V: metaMap}
+			meta := map[string]any{}
+			maps.Copy(meta, post.Meta.V)
+			maps.Copy(meta, metaMap)
+			post.Meta = db.JSON[map[string]any]{V: meta}
 		}
 		if err := model.Save(ctx, &post); err != nil {
 			return "", err
 		}
-		return strconv.FormatInt(post.ID, 10), nil
+		return strconv.FormatInt(post.ID, 10), options.PurgePageCache(ctx, siteID)
 	}
 
 	// The first account, created at installation, owns plugin-generated records.
@@ -331,9 +370,9 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 	if err != nil {
 		return "", err
 	}
-	slug := req.GetSlug()
-	if slug == "" {
-		slug = permalinks.Slugify(req.GetTitle())
+	slug, err := permalinks.UniquePostSlug(ctx, siteID, req.GetPostType(), cmp.Or(req.GetSlug(), req.GetTitle()), 0)
+	if err != nil {
+		return "", err
 	}
 	postStatus := models.PostStatus(req.GetStatus())
 	if postStatus == "" {
@@ -343,18 +382,45 @@ func (DBHostBackend) UpsertPost(ctx context.Context, req *pb.UpsertPostRequest) 
 		SiteID:        siteID,
 		AuthorID:      author.ID,
 		PostType:      req.GetPostType(),
-		Status:        postStatus,
 		Slug:          slug,
 		Title:         req.GetTitle(),
-		ContentBlocks: db.JSON[[]models.BlockNode]{V: blocksList},
 		Meta:          db.JSON[map[string]any]{V: metaMap},
 		SEO:           db.JSON[models.PostSEO]{V: models.PostSEO{}},
 		CommentStatus: "closed",
 	}
+	setPluginPostStatus(ctx, &post, postStatus)
+	setPluginPostBlocks(ctx, site, &post, blocksList)
 	if err := model.Create(ctx, &post); err != nil {
 		return "", err
 	}
-	return strconv.FormatInt(post.ID, 10), nil
+	return strconv.FormatInt(post.ID, 10), options.PurgePageCache(ctx, siteID)
+}
+
+// setPluginPostStatus changes the status and keeps the publication and trash dates in
+// step with it. A post that a plugin schedules without a date is published.
+func setPluginPostStatus(ctx context.Context, post *models.Post, postStatus models.PostStatus) {
+	now := date.Now(ctx)
+	if postStatus == models.PostStatusFuture && post.PublishedAt == nil {
+		postStatus = models.PostStatusPublish
+	}
+	if postStatus == models.PostStatusPublish && (post.PublishedAt == nil || post.PublishedAt.After(now)) {
+		post.PublishedAt = &now
+	}
+	post.TrashedAt = nil
+	if postStatus == models.PostStatusTrash {
+		post.TrashedAt = &now
+	}
+	post.Status = postStatus
+}
+
+// setPluginPostBlocks replaces the content and renders its HTML. The content is sanitized,
+// because plugins often copy text from other sources.
+func setPluginPostBlocks(ctx context.Context, site models.Site, post *models.Post, nodes []models.BlockNode) {
+	nodes = blocks.EnsureInstanceIDs(blocks.SanitizeRawBlocks(nodes))
+	post.ContentBlocks = db.JSON[[]models.BlockNode]{V: nodes}
+	post.ContentHTML = blocks.Render(nodes, blocks.RenderOptions{
+		ShortcodeCtx: blocks.ShortcodeContext{SiteName: site.Name, Now: date.Now(ctx)},
+	}).HTML
 }
 
 func parseID(s string) (int64, error) {

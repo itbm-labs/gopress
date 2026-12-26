@@ -146,6 +146,7 @@ func BuildSiteMeta(baseURL string, site models.Site, pageTitle, desc, path strin
 type rssDocument struct {
 	XMLName xml.Name   `xml:"rss"`
 	Version string     `xml:"version,attr"`
+	XMLNSDC string     `xml:"xmlns:dc,attr"`
 	Channel rssChannel `xml:"channel"`
 }
 
@@ -165,7 +166,7 @@ type rssItem struct {
 	GUID        string `xml:"guid"`
 	PubDate     string `xml:"pubDate"`
 	Description string `xml:"description"`
-	Author      string `xml:"author,omitempty"`
+	Creator     string `xml:"dc:creator,omitempty"` // The author element of RSS takes an email address.
 }
 
 // RenderRSS generates an RSS 2.0 XML feed for the given site and published posts.
@@ -197,17 +198,18 @@ func RenderRSS(baseURL string, site models.Site, posts []models.Post) ([]byte, e
 			GUID:        link,
 			PubDate:     pub.UTC().Format(time.RFC1123Z),
 			Description: desc,
-			Author:      author,
+			Creator:     author,
 		})
 	}
 
 	doc := rssDocument{
 		Version: "2.0",
+		XMLNSDC: "http://purl.org/dc/elements/1.1/",
 		Channel: rssChannel{
 			Title:         site.Name,
 			Link:          base + "/",
 			Description:   site.Tagline,
-			Language:      site.Locale,
+			Language:      site.Language(),
 			LastBuildDate: lastBuild.UTC().Format(time.RFC1123Z),
 			Generator:     "GoPress",
 			Items:         items,
@@ -228,8 +230,13 @@ type atomFeed struct {
 	Title   string      `xml:"title"`
 	ID      string      `xml:"id"`
 	Updated string      `xml:"updated"`
+	Author  atomAuthor  `xml:"author"`
 	Link    atomLink    `xml:"link"`
 	Entries []atomEntry `xml:"entry"`
+}
+
+type atomAuthor struct {
+	Name string `xml:"name"`
 }
 
 type atomLink struct {
@@ -273,6 +280,7 @@ func RenderAtom(baseURL string, site models.Site, posts []models.Post) ([]byte, 
 		XMLNS:   "http://www.w3.org/2005/Atom",
 		Title:   site.Name,
 		ID:      base + "/feed/atom",
+		Author:  atomAuthor{Name: site.Name},
 		Updated: updated.UTC().Format(time.RFC3339),
 		Link:    atomLink{Href: base + "/feed/atom", Rel: "self"},
 		Entries: entries,

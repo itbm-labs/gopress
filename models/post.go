@@ -30,6 +30,9 @@ var EditablePostStatuses = []PostStatus{
 	PostStatusTrash,
 }
 
+// PostStatuses lists every status that a post can have.
+var PostStatuses = append([]PostStatus{PostStatusAutoDraft}, EditablePostStatuses...)
+
 // BlockNode represents one node in the canonical Gutenberg-style block AST.
 type BlockNode struct {
 	InstanceID  string         `json:"instance_id"`
@@ -154,10 +157,14 @@ func UpdatePost(post *Post) auth.Ability[User] {
 		if post.PostType == "page" {
 			return auth.Allow(user.Can(CapEditPages))
 		}
-		if user.ID == post.AuthorID {
-			return auth.Allow(user.Can(CapEditPosts))
+		if user.ID != post.AuthorID {
+			return auth.Allow(user.Can(CapEditOthersPosts))
 		}
-		return auth.Allow(user.Can(CapEditOthersPosts))
+		switch post.Status {
+		case PostStatusPublish, PostStatusFuture, PostStatusPrivate:
+			return auth.Allow(user.Can(CapEditPublishedPosts))
+		}
+		return auth.Allow(user.Can(CapEditPosts))
 	}
 }
 
@@ -175,6 +182,9 @@ func PublishPost(post *Post) auth.Ability[User] {
 
 func DeletePost(post *Post) auth.Ability[User] {
 	return func(_ context.Context, user *User) error {
+		if post.PostType == "page" && !user.Can(CapEditPages) {
+			return auth.Allow(false)
+		}
 		if user.ID == post.AuthorID {
 			if post.Status == PostStatusPublish {
 				return auth.Allow(user.Can(CapDeletePublishedPosts))

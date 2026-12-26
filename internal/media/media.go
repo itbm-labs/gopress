@@ -1,4 +1,4 @@
-// Package media stores and deletes the files behind attachment posts.
+// Package media stores uploads as attachment posts.
 package media
 
 import (
@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/itbm-labs/gopress/actions"
 	"github.com/itbm-labs/gopress/internal/multisite"
+	"github.com/itbm-labs/gopress/internal/permalinks"
 	"github.com/itbm-labs/gopress/jobs"
 	"github.com/itbm-labs/gopress/models"
 )
@@ -53,7 +53,7 @@ func Store(ctx context.Context, site models.Site, user *models.User, form Upload
 	if title == "" {
 		title = strings.TrimSuffix(form.File.Name, filepath.Ext(form.File.Name))
 	}
-	slug, err := actions.EnsureUniqueSlug(ctx, site.ID, "attachment", title, 0)
+	slug, err := permalinks.UniquePostSlug(ctx, site.ID, "attachment", title, 0)
 	if err != nil {
 		return models.Post{}, err
 	}
@@ -90,29 +90,4 @@ func Store(ctx context.Context, site models.Site, user *models.User, form Upload
 	}
 	_, _ = queue.Dispatch(ctx, jobs.ProcessMediaAttachment{Attachment: att})
 	return att, nil
-}
-
-// Delete removes an attachment, its file, and the resized copies of that file.
-func Delete(ctx context.Context, att *models.Post) error {
-	if err := model.Delete(ctx, att); err != nil {
-		return err
-	}
-	diskName := att.MetaString("disk")
-	if diskName == "" {
-		diskName = publicDisk
-	}
-	paths := []string{att.MetaString("path")}
-	sizes, _ := att.Meta.V["sizes"].(map[string]any)
-	for _, size := range sizes {
-		if variant, ok := size.(map[string]any); ok {
-			variantPath, _ := variant["path"].(string)
-			paths = append(paths, variantPath)
-		}
-	}
-	for _, path := range paths {
-		if path != "" {
-			_ = storage.Use(diskName).Delete(ctx, path)
-		}
-	}
-	return nil
 }

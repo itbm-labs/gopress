@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,6 +56,8 @@ type Manager struct {
 	// lifecycle serializes activation, deactivation, and crash respawns, so that a
 	// respawn cannot re-register a plugin that is being deactivated or replaced.
 	lifecycle sync.Mutex
+	// retryAt holds back Sync from plugins that failed to start. The lifecycle lock guards it.
+	retryAt map[string]time.Time
 
 	mu      sync.RWMutex
 	running map[string]*runningProcess
@@ -67,12 +72,16 @@ func NewManager(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if hostServer != nil {
+		hostServer.activeOn = dispatcher.ActiveOn
+	}
 	return &Manager{
 		pluginsDir: pluginsDir,
 		logger:     logger,
 		dispatcher: dispatcher,
 		hostServer: hostServer,
 		running:    make(map[string]*runningProcess),
+		retryAt:    make(map[string]time.Time),
 	}
 }
 
@@ -136,6 +145,49 @@ func (m *Manager) ActivateManifest(ctx context.Context, manifest *Manifest) erro
 
 	// Stop any previous instance so that activating a running plugin reloads it.
 	m.stop(manifest.ID)
+	return m.start(ctx, manifest)
+}
+
+// syncRetryDelay is the time that Sync waits before it starts a failed plugin again.
+const syncRetryDelay = time.Minute
+
+// Sync makes this process run exactly the plugins in sites, which maps the ID of each
+// active plugin to the sites on which it is active. The database holds the list, so each
+// server and queue worker calls Sync regularly to follow changes made by other processes.
+func (m *Manager) Sync(ctx context.Context, sites map[string][]int64) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.dispatcher.SetActiveSites(sites)
+
+	m.mu.RLock()
+	running := slices.Collect(maps.Keys(m.running))
+	m.mu.RUnlock()
+	for _, id := range running {
+		if len(sites[id]) == 0 {
+			m.stop(id)
+		}
+	}
+
+	var errs []error
+	for _, id := range slices.Sorted(maps.Keys(sites)) {
+		if len(sites[id]) == 0 || slices.Contains(running, id) || time.Now().Before(m.retryAt[id]) {
+			continue
+		}
+		manifest, err := m.FindManifest(id)
+		if err == nil {
+			err = m.start(ctx, manifest)
+		}
+		if err != nil {
+			m.retryAt[id] = time.Now().Add(syncRetryDelay)
+			errs = append(errs, fmt.Errorf("start plugin %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// start does the work of ActivateManifest for callers that hold the lifecycle lock.
+func (m *Manager) start(ctx context.Context, manifest *Manifest) error {
+	delete(m.retryAt, manifest.ID)
 
 	proc, err := m.spawnProcess(ctx, manifest, 0)
 	if err != nil {
@@ -167,7 +219,7 @@ func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCou
 	perms := manifest.PermissionSet()
 
 	cmd := exec.Command(binPath)
-	cmd.Env = append(os.Environ(), TokenEnvVar+"="+token)
+	cmd.Env = append(pluginEnv(os.Environ()), TokenEnvVar+"="+token)
 
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig: Handshake,
@@ -175,6 +227,7 @@ func (m *Manager) spawnProcess(ctx context.Context, manifest *Manifest, crashCou
 			PluginName: &GRPCPlugin{},
 		},
 		Cmd:              cmd,
+		SkipHostEnv:      true, // cmd.Env holds the variables that are safe to share.
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolGRPC},
 		Logger:           hclog.NewNullLogger(),
 	})
@@ -376,6 +429,32 @@ func (m *Manager) Shutdown() {
 	for _, id := range ids {
 		m.Deactivate(id)
 	}
+}
+
+// sharedEnv lists the environment variables that plugins need to run and to reach the
+// network. The rest of the server's environment holds secrets, such as APP_KEY and the
+// database password.
+var sharedEnv = []string{
+	"PATH", "HOME", "USER", "LANG", "TZ", "TMPDIR", "TMP", "TEMP",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE",
+	"APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+}
+
+// customEnvPrefix marks the variables that an operator wants to share with plugins.
+const customEnvPrefix = "GOPRESS_PLUGIN_ENV_"
+
+// pluginEnv returns the entries of environ that plugins may see.
+func pluginEnv(environ []string) []string {
+	var env []string
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		name = strings.ToUpper(name)
+		if slices.Contains(sharedEnv, name) || strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, customEnvPrefix) {
+			env = append(env, entry)
+		}
+	}
+	return env
 }
 
 func generateRandomToken() (string, error) {

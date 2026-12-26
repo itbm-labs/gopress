@@ -13,11 +13,9 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
-	"go.laravel.com/db"
 	"go.laravel.com/model"
 
 	"github.com/itbm-labs/gopress/actions"
-	"github.com/itbm-labs/gopress/internal/options"
 	"github.com/itbm-labs/gopress/internal/plugins"
 	"github.com/itbm-labs/gopress/models"
 	"github.com/itbm-labs/gopress/services"
@@ -140,12 +138,8 @@ func (cmd *PluginInstall) Run(ctx context.Context, c *console.Console) error {
 		if !cmd.force {
 			return fmt.Errorf("plugin %q already exists at %s (pass --force to overwrite)", mf.ID, destDir)
 		}
-		if err := os.RemoveAll(destDir); err != nil {
-			return err
-		}
 	}
-
-	if err := copyDir(stagedDir, destDir); err != nil {
+	if err := replaceDir(stagedDir, destDir); err != nil {
 		return fmt.Errorf("install plugin files: %w", err)
 	}
 
@@ -186,6 +180,7 @@ func (cmd *PluginActivate) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 	c.Successf("Activated plugin %s (%s v%s) on site %d (%s).", mf.ID, mf.Name, mf.Version, site.ID, site.Name)
+	c.Info("Running servers and queue workers start it within 15 seconds.")
 	return nil
 }
 
@@ -213,17 +208,9 @@ func (cmd *PluginDeactivate) Run(ctx context.Context, c *console.Console) error 
 		return err
 	}
 	pluginID := c.Args[0]
-	services.From(ctx).Plugins.Deactivate(pluginID)
-
-	_, err = model.Query[models.PluginRecord]().
-		WhereEq("site_id", site.ID).
-		WhereEq("plugin_id", pluginID).
-		Update(ctx, db.Values{"active": false})
-	if err != nil {
+	if err := actions.RecordPluginDeactivation(ctx, site.ID, pluginID); err != nil {
 		return err
 	}
-
-	_ = options.PurgePageCache(ctx, site.ID)
 	c.Successf("Deactivated plugin %s on site %d (%s).", pluginID, site.ID, site.Name)
 	return nil
 }
@@ -305,6 +292,27 @@ func locateManifestDir(root string) (string, error) {
 	return "", fmt.Errorf("manifest.json not found in archive")
 }
 
+// replaceDir puts a copy of src at dst. It removes the old dst only when the copy is
+// complete, so a failed copy, or a src inside dst, does not destroy the old files.
+func replaceDir(src, dst string) error {
+	// Plugin discovery ignores directories whose names start with a period.
+	staged, err := os.MkdirTemp(filepath.Dir(dst), ".install-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+	if err := os.Chmod(staged, 0o755); err != nil {
+		return err
+	}
+	if err := copyDir(src, staged); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return os.Rename(staged, dst)
+}
+
 func copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -321,6 +329,9 @@ func copyDir(src, dst string) error {
 		info, err := d.Info()
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", rel)
 		}
 		in, err := os.Open(path)
 		if err != nil {

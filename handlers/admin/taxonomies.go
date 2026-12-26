@@ -127,10 +127,16 @@ func MenusStore(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	site := multisite.Current(r)
+	slug, err := permalinks.UniqueSlug(form.Name, 120, func(candidate string) (bool, error) {
+		return model.Query[models.Menu]().WhereEq("site_id", site.ID).WhereEq("slug", candidate).Exists(r)
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
 	menu := models.Menu{
 		SiteID:   site.ID,
 		Name:     form.Name,
-		Slug:     permalinks.Slugify(form.Name),
+		Slug:     slug,
 		Location: form.Location,
 		Items:    db.JSON[[]models.MenuItem]{V: form.Items},
 	}

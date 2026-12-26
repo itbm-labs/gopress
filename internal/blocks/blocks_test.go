@@ -99,3 +99,29 @@ func TestSanitizeCommentHTML(t *testing.T) {
 		t.Fatalf("expected rel=nofollow on links, got %s", clean)
 	}
 }
+
+func TestAuthorsCannotForgeDynamicBlockTokens(t *testing.T) {
+	// A guessable token in an attribute would let the HTML of a plugin close the attribute.
+	forged := `<a href="/x" title="GOPRESSDYNBLOCKTOKEN0X">x</a>`
+	res := Render([]models.BlockNode{
+		{InstanceID: "a", BlockType: "core/html", Attributes: map[string]any{"content": forged}},
+		{InstanceID: "b", BlockType: "acme/widget"},
+	}, RenderOptions{})
+	if !strings.Contains(res.HTML, `title="GOPRESSDYNBLOCKTOKEN0X"`) {
+		t.Fatalf("a forged token was replaced: %s", res.HTML)
+	}
+}
+
+func TestEnsureInstanceIDsMakesEachBlockAddressable(t *testing.T) {
+	nodes := EnsureInstanceIDs([]models.BlockNode{
+		{InstanceID: "a", BlockType: "acme/one"},
+		{InstanceID: "a", BlockType: "acme/two", InnerBlocks: []models.BlockNode{{BlockType: "acme/three"}}},
+	})
+	seen := map[string]bool{}
+	for _, id := range []string{nodes[0].InstanceID, nodes[1].InstanceID, nodes[1].InnerBlocks[0].InstanceID} {
+		if id == "" || seen[id] {
+			t.Fatalf("missing or duplicate block ID %q", id)
+		}
+		seen[id] = true
+	}
+}

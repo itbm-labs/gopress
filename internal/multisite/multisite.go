@@ -3,6 +3,7 @@ package multisite
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func (ResolveMiddleware) Handle(r *web.Request, next web.Next) *web.Response {
 // the primary site (or first non-archived site). Results are cached briefly.
 func Resolve(ctx context.Context, host, reqPath string) (models.Site, bool, error) {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if h, _, ok := strings.Cut(host, ":"); ok {
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 
@@ -99,7 +100,7 @@ func Resolve(ctx context.Context, host, reqPath string) (models.Site, bool, erro
 		if !strings.EqualFold(s.Domain, host) {
 			continue
 		}
-		p := normalizePath(s.Path)
+		p := NormalizePath(s.Path)
 		if p == "/" {
 			if bestLen < 1 {
 				best = s
@@ -139,7 +140,8 @@ func loadSites(ctx context.Context) ([]models.Site, error) {
 	})
 }
 
-func normalizePath(p string) string {
+// NormalizePath returns the stored form of a site's mount path, such as "/" or "/blog".
+func NormalizePath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" || p == "/" {
 		return "/"
