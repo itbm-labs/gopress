@@ -33,7 +33,8 @@ func TestRestAPIV1PublicReadsAndBearerAuthCRUD(t *testing.T) {
 
 	// Mint an Application Password as the signed-in admin.
 	tokRes := client.ActingAs(&admin).PostJSON("/admin/users/tokens", map[string]any{
-		"label": "Headless CI Client",
+		"label":  "Headless CI Client",
+		"scopes": []string{"*"},
 	})
 	tokRes.AssertStatus(http.StatusCreated)
 	var tokPayload struct {

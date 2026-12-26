@@ -47,6 +47,7 @@ func UsersIndex(r *web.Request) *web.Response {
 		"users":                users,
 		"roles":                models.AllRoles,
 		"applicationPasswords": tokens,
+		"scopes":               models.ScopesFor(current),
 	})
 }
 
@@ -169,6 +170,7 @@ type CreateAppPasswordForm struct {
 func (f *CreateAppPasswordForm) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Label, rule.Required, rule.Max(120)),
+		rule.Field(&f.Scopes, rule.Required, rule.Each(rule.In(models.ScopeNames()...))),
 	)
 }
 
@@ -188,17 +190,12 @@ func AppPasswordsStore(r *web.Request) *web.Response {
 	plainToken := "gp_" + hex.EncodeToString(rawBytes)
 	sum := sha256.Sum256([]byte(plainToken))
 
-	scopes := form.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{"*"}
-	}
-
 	record := models.ApplicationPassword{
 		UserID:      models.CurrentUser(r).ID,
 		Label:       form.Label,
 		TokenPrefix: plainToken[:11],
 		TokenHash:   hex.EncodeToString(sum[:]),
-		Scopes:      db.JSON[[]string]{V: scopes},
+		Scopes:      models.NormalizeScopes(form.Scopes),
 	}
 	if err := model.Create(r, &record); err != nil {
 		return web.Fail(err)
@@ -209,6 +206,7 @@ func AppPasswordsStore(r *web.Request) *web.Response {
 			"id":           record.ID,
 			"label":        record.Label,
 			"token_prefix": record.TokenPrefix,
+			"scopes":       record.Scopes,
 			"plain_token":  plainToken,
 		})
 	}
