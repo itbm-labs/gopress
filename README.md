@@ -1,8 +1,44 @@
 # GoPress
 
+[![CI](https://github.com/itbm-labs/gopress/actions/workflows/ci.yml/badge.svg)](https://github.com/itbm-labs/gopress/actions/workflows/ci.yml)
+[![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **GoPress** is an open-source, WordPress-compatible Content Management System (CMS) built in **Go** on [**Laravel Go**](https://go.laravel.com) (`go.laravel.com`), pairing single-binary performance and memory safety with a modern **Inertia.js v3 + React 19 + Tailwind CSS v4** visual publishing studio and **crash-isolated out-of-process gRPC plugins**.
 
 > WordPress's publishing ergonomics, template hierarchy, permalinks, RBAC, and WXR portability — compiled into a single Go binary with zero PHP runtime overhead and crash-proof plugins.
+
+---
+
+## Walkthrough
+
+![GoPress Interactive Walkthrough](docs/screenshots/walkthrough.webp)
+
+*25-second tour: Public Storefront (`starter-folio`) → rendered Gutenberg & gRPC plugin blocks → Inertia v3 Admin Dashboard → visual Block Editor, Block Inserter & SEO Inspector → live out-of-process gRPC plugin telemetry & Site Health → instant `starter-folio-dark` child-theme switching.*
+
+---
+
+## Screenshots
+
+### Public Storefront — Light & Dark Child Themes
+
+| `starter-folio` (Parent Theme) | `starter-folio-dark` (Child Theme) |
+| :---: | :---: |
+| ![GoPress Public Storefront Light Theme](docs/screenshots/storefront-light.png) | ![GoPress Public Storefront Dark Child Theme](docs/screenshots/storefront-dark.png) |
+
+### Visual Gutenberg-Style Block Editor
+
+![GoPress Visual Block Editor](docs/screenshots/block-editor.png)
+
+### Admin Panel, Themes, gRPC Plugins & Site Health
+
+| Admin Dashboard (`/admin`) | Themes & `theme.json` Customizer (`/admin/themes`) |
+| :---: | :---: |
+| ![GoPress Admin Dashboard](docs/screenshots/admin-dashboard.png) | ![GoPress Themes and Customizer](docs/screenshots/themes-customizer.png) |
+
+| Out-of-Process gRPC Plugins (`/admin/plugins`) | Site Health & Runtime Telemetry (`/admin/health`) |
+| :---: | :---: |
+| ![GoPress Out-of-Process gRPC Plugins](docs/screenshots/plugins-grpc.png) | ![GoPress Site Health Telemetry](docs/screenshots/site-health.png) |
 
 ---
 
@@ -73,7 +109,7 @@ GoPress ships with a runnable example plugin in [`examples/plugins/hello-banner`
 
 ```bash
 # Build the plugin binary alongside its manifest.json
-mkdir -p plugins/gopress.hello-banner
+mkdir -p plugins/gopress.hello-banner/bin
 cp examples/plugins/hello-banner/manifest.json plugins/gopress.hello-banner/
 go build -o "plugins/gopress.hello-banner/bin/hello-banner-$(go env GOOS)-$(go env GOARCH)" ./examples/plugins/hello-banner
 
